@@ -1,0 +1,4 @@
+schema_version: 1
+courses:
+  - id: 01_Sample_Course
+    title: '샘플 — 데이터베이스 기초'

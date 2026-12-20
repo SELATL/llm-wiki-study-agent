@@ -1,0 +1,27 @@
+services:
+  engine:
+    build: .
+    platform: linux/arm64
+    user: '${ENGINE_UID:-10001}:${ENGINE_GID:-10001}'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 1g
+    cpus: 2
+    pids_limit: 64
+    ports:
+      - '127.0.0.1:${PORT:-8000}:8000'
+    environment:
+      APP_NAME: '${APP_NAME:-Study Agent OS}'
+      RUNNER_MODE: fixture
+      HOST: 0.0.0.0
+      PORT: '8000'
+    volumes:
+      - type: bind
+        source: "${VAULT_PATH:?Set VAULT_PATH in .env}"
+        target: /data/vault
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./.runtime
+        target: /data/runtime
+        bind: {create_host_path: false}
