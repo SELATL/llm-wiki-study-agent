@@ -2,7 +2,7 @@
 import pytest
 from test_api import client, COURSE, LECTURE
 from test_interview import start, turn, finish, WIKI
-from konkuk_engine.core import Error
+from study_engine.core import Error
 
 OTHER = 'lec-10000000-0000-4000-8000-000000000005'
 WIKI_FILE = f'{COURSE}/05_Wiki/interview_weaknesses.md'

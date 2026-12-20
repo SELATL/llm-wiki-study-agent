@@ -1,5 +1,8 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
+  avatarSrc,
+  updateAvatar,
+  type AvatarProfile,
   initVault,
   saveSettings,
   testLlm,
@@ -54,7 +57,7 @@ const VAULT_ERRORS: Record<string, string> = {
   symlink: '심볼릭 링크 경로는 쓸 수 없습니다. 실제 폴더 경로를 입력해 주세요.',
 };
 
-type Section = 'llm' | 'vault' | 'save';
+type Section = 'avatar' | 'llm' | 'vault' | 'save';
 
 function SectionCard({ title, note, children }: { title: string; note?: ReactNode; children: ReactNode }) {
   return (
@@ -133,12 +136,15 @@ function InitOutcome({ result, active }: { result: VaultInit; active: boolean })
 export function SettingsForm({
   saved,
   onSaved,
+  onAvatar,
   onClose,
 }: {
   saved: Settings;
   onSaved: (next: Settings) => void;
+  onAvatar: (photo: AvatarProfile) => void;
   onClose: () => void;
 }) {
+  const picker = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<Draft>(() => draftFrom(saved));
   const { pending, error, run } = useRequest();
   const [errorAt, setErrorAt] = useState<Section | null>(null);
@@ -182,6 +188,13 @@ export function SettingsForm({
     });
   };
 
+  // Avatar changes are independent of the unsaved form, including a typed API key.
+  const changeAvatar = (file: File | null) =>
+    act('avatar', 'avatar', async () => {
+      setJustSaved(false);
+      onAvatar(await updateAvatar(file));
+    });
+
   const runTest = () =>
     llm &&
     act('llm', 'test', async () => {
@@ -217,10 +230,32 @@ export function SettingsForm({
         </p>
       ) : null}
 
-      <SectionCard title="브랜딩 (선택)" note={`적용 중: ${sourceLabel(saved.sources.branding)}`}>
+      <SectionCard title="프로필" note={`이름 설정: ${sourceLabel(saved.sources.branding)}`}>
+        <div className="flex items-center gap-4">
+          <img src={avatarSrc(saved)} alt="프로필 사진 미리보기"
+            className="h-16 w-16 shrink-0 rounded-full bg-slate-100 object-cover ring-1 ring-slate-200" />
+          <div>
+            <input ref={picker} type="file" hidden accept="image/png,image/jpeg,image/webp"
+              aria-label="프로필 사진 선택" disabled={busy}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = '';
+                if (file) void changeAvatar(file);
+              }} />
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={OUTLINE} disabled={busy} onClick={() => picker.current?.click()}>사진 업로드</button>
+              <button type="button" className={OUTLINE} disabled={busy || !saved.has_custom_avatar}
+                onClick={() => void changeAvatar(null)}>기본으로 복원</button>
+            </div>
+            <p className={HINT} role="status">
+              {pending === 'avatar' ? '사진을 변경하는 중…' : 'PNG, JPEG, WebP · 최대 2 MB · 사진은 즉시 적용됩니다.'}
+            </p>
+          </div>
+        </div>
+        {errorFor('avatar') ? <ErrorNotice info={errorFor('avatar')!} /> : null}
         <div className="grid gap-3 sm:grid-cols-2">
           <label className={LABEL}>
-            앱 이름
+            워크스페이스 이름
             <input
               value={draft.appName}
               onChange={(e) => set({ appName: e.target.value })}
@@ -231,13 +266,13 @@ export function SettingsForm({
             />
           </label>
           <label className={LABEL}>
-            학교/워크스페이스 이름
+            프로필 이름 (선택)
             <input
               value={draft.workspaceName}
               onChange={(e) => set({ workspaceName: e.target.value })}
               maxLength={80}
               disabled={busy}
-              placeholder="예: 우리 학교"
+              placeholder="예: 지우"
               className={`${INPUT} mt-1`}
             />
           </label>
@@ -478,18 +513,20 @@ export function SettingsModal({
   loadError,
   onRetry,
   onSaved,
+  onAvatar,
   onClose,
 }: {
   saved: Settings | null;
   loadError: ErrorInfo | null;
   onRetry: () => void;
   onSaved: (next: Settings) => void;
+  onAvatar: (photo: AvatarProfile) => void;
   onClose: () => void;
 }) {
   return (
     <Modal title="⚙️ 설정" onClose={onClose}>
       {saved ? (
-        <SettingsForm saved={saved} onSaved={onSaved} onClose={onClose} />
+        <SettingsForm saved={saved} onSaved={onSaved} onAvatar={onAvatar} onClose={onClose} />
       ) : loadError ? (
         <div className="mt-4 space-y-4">
           <ErrorNotice info={loadError} />

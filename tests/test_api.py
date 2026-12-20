@@ -16,8 +16,8 @@ SEED_FB = 'fb-10000000-0000-4000-8000-000000000004'
 
 @pytest.fixture
 def client(tmp_path):
-    from konkuk_engine.app import create_app
-    from konkuk_engine.core import Settings
+    from study_engine.app import create_app
+    from study_engine.core import Settings
     vault = tmp_path / 'vault'
     shutil.copytree(SOURCE, vault)
     with TestClient(create_app(Settings(vault=vault, runtime=tmp_path / 'runtime', font=os.environ.get('TEST_PDF_FONT', '/Library/Fonts/Arial Unicode.ttf')))) as c:

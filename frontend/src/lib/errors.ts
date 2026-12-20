@@ -22,6 +22,8 @@ const MESSAGES: Record<string, string> = {
   wiki_schema_conflict:
     '위키 파일 형식이 예상과 달라 갱신을 중단했습니다. 수기로 작성된 내용과 위키 파일을 확인해 주세요.',
   curation_conflict: '위키가 다른 작업과 충돌했습니다. 잠시 후 다시 시도해 주세요.',
+  invalid_avatar: '사진을 읽을 수 없습니다. PNG, JPEG, WebP 형식의 정상적인 이미지(2,500만 화소 이하)를 선택해 주세요.',
+  avatar_too_large: '프로필 사진은 2 MB 이하로 선택해 주세요.',
   upload_too_large: '파일이 너무 큽니다. 한 파일은 최대 20 MiB까지 업로드할 수 있습니다.',
   unsupported_media: '지원하지 않는 파일 형식입니다. PDF, JPG, PNG, TXT, MD만 가능합니다.',
   content_mismatch: '파일 내용이 확장자와 일치하지 않습니다.',

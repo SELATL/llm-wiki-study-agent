@@ -12,8 +12,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from konkuk_engine.core import MODEL_UNAVAILABLE_EXIT  # noqa: E402
-from konkuk_engine.inference_runner import STRICT, SYSTEM, Fail, extract_object  # noqa: E402
+from study_engine.core import MODEL_UNAVAILABLE_EXIT  # noqa: E402
+from study_engine.inference_runner import STRICT, SYSTEM, Fail, extract_object  # noqa: E402
 
 CLAUDE = ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
           '--safe-mode', '--disable-slash-commands', '--no-session-persistence', '--permission-mode', 'dontAsk']

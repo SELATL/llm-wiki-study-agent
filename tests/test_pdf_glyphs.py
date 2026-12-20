@@ -2,7 +2,7 @@ import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'konkuk_engine'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'study_engine'))
 from media_child import render  # noqa: E402
 
 FONT = os.environ.get('TEST_PDF_FONT', '/Library/Fonts/Arial Unicode.ttf')

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  avatarSrc,
   createCourse,
   fetchJob,
   getCourses,
@@ -207,6 +208,8 @@ export default function App() {
     <div className="flex h-full bg-[#f0f4f9] text-slate-800">
       <Sidebar
         name={name}
+        avatar={settings ? avatarSrc(settings) : import.meta.env.VITE_AVATAR}
+        profileName={settings?.branding.workspace_name}
         active={active}
         archived={archived}
         at={at}
@@ -267,6 +270,7 @@ export default function App() {
           loadError={settingsError}
           onRetry={() => loadSettings(false)}
           onSaved={onSettingsSaved}
+          onAvatar={(photo) => setSettings((current) => current && { ...current, ...photo })}
           onClose={() => setSettingsOpen(false)}
         />
       ) : null}

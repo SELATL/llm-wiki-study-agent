@@ -452,8 +452,13 @@ export type ChosenBackend = Exclude<Backend, 'fixture'>;
 export type Provider = 'openai' | 'anthropic' | 'openai_compatible';
 export type SettingsSource = 'user_config' | 'env';
 
+export interface AvatarProfile {
+  avatar_url: string;
+  has_custom_avatar: boolean;
+}
+
 /** GET /api/settings. Never carries the API key itself, only its mask. */
-export interface Settings {
+export interface Settings extends AvatarProfile {
   needs_setup: boolean;
   /** The stored user_config.json could not be read, so .env values apply. */
   config_error: boolean;
@@ -517,6 +522,24 @@ async function sendJson<T>(path: string, method: 'POST' | 'PUT', body: object): 
     body: JSON.stringify(body),
   });
   return (await res.json()) as T;
+}
+
+export function avatarSrc(profile: AvatarProfile | null): string {
+  if (!profile?.avatar_url) return '/avatar.svg';
+  return profile.has_custom_avatar ? absoluteUrl(profile.avatar_url) : profile.avatar_url;
+}
+
+export async function updateAvatar(file: File | null): Promise<AvatarProfile> {
+  const url = absoluteUrl('/api/settings/avatar');
+  const request: RequestInit = { method: file ? 'POST' : 'DELETE' };
+  if (file) {
+    if (file.size > 2 * 1024 * 1024) throw new ApiError(413, 'avatar_too_large', '');
+    const body = new FormData();
+    body.append('file', file);
+    request.body = body;
+  }
+  const response = await send(url, request);
+  return (await response.json()) as AvatarProfile;
 }
 
 export async function getSettings(): Promise<Settings> {

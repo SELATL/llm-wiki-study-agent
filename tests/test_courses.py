@@ -3,7 +3,7 @@ import os
 import pytest
 import yaml
 
-from konkuk_engine.core import KINDS
+from study_engine.core import KINDS
 from test_api import COURSE, client  # noqa: F401
 
 
@@ -156,7 +156,7 @@ def test_registry_accepts_bool_archived(client):
 
 
 def test_failed_registration_removes_new_skeleton(client, monkeypatch):
-    from konkuk_engine.core import Error, Vault
+    from study_engine.core import Error, Vault
     c, vault = client
     before = snapshot_tree(vault)
 

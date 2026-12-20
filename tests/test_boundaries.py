@@ -11,10 +11,10 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from konkuk_engine.app import create_app
-from konkuk_engine import pipeline
-from konkuk_engine.core import Error, KINDS, Settings, Vault, identifier, now
-from konkuk_engine.pipeline import LOG, digest
+from study_engine.app import create_app
+from study_engine import pipeline
+from study_engine.core import Error, KINDS, Settings, Vault, identifier, now
+from study_engine.pipeline import LOG, digest
 from test_api import BASE, COURSE, LECTURE, SEED_FB, SOURCE, SUB, complete
 
 

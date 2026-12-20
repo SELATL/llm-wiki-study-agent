@@ -76,7 +76,7 @@ def test_junk_names_and_links_are_skipped_not_fatal(client, caplog):
     (folder / 'lec-20000000-0000-4000-8000-000000000003.docx').write_text('ignored')
     (folder / 'outside.bin').write_text('# linked')
     os.link(folder / 'outside.bin', folder / hard)
-    with caplog.at_level(logging.WARNING, logger='konkuk_engine.pipeline'):
+    with caplog.at_level(logging.WARNING, logger='study_engine.pipeline'):
         assert {s['path'] for s in sources(c)} == {f'01_Lectures/sample/{LECTURE}.md', f'03_Submissions/sample/{SUB}.txt'}
     assert linked in caplog.text and hard in caplog.text
 
@@ -94,8 +94,8 @@ def test_unknown_course_404_and_archived_course_lists(client):
 def test_runtime_db_from_before_upload_names_still_works(tmp_path):
     import shutil
 
-    from konkuk_engine.app import create_app
-    from konkuk_engine.core import Settings
+    from study_engine.app import create_app
+    from study_engine.core import Settings
     vault, runtime = tmp_path / 'vault', tmp_path / 'runtime'
     shutil.copytree(SOURCE, vault)
     runtime.mkdir(mode=0o700)

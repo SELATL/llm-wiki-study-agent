@@ -2,7 +2,7 @@
 import pytest
 from test_api import client
 from test_interview import start, turn, finish, WIKI
-from konkuk_engine import fixture_runner, runner
+from study_engine import fixture_runner, runner
 
 
 def scripted(monkeypatch, **fields):

@@ -11,8 +11,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from konkuk_engine.core import MODEL_UNAVAILABLE_EXIT  # noqa: E402
-from konkuk_engine.inference_runner import SYSTEM, Fail, extract_object  # noqa: E402
+from study_engine.core import MODEL_UNAVAILABLE_EXIT  # noqa: E402
+from study_engine.inference_runner import SYSTEM, Fail, extract_object  # noqa: E402
 
 # Hermes rejects unknown toolset names; context_engine resolves to no tool schemas (measured: 712 vs 12253 input tokens).
 NO_TOOLS = 'context_engine'

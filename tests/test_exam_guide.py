@@ -140,7 +140,7 @@ def test_create_course_rejects_invalid_guide(client, guide):
 
 @pytest.fixture
 def seen(monkeypatch):
-    from konkuk_engine import runner
+    from study_engine import runner
     calls = []
     real = runner.execute
 
@@ -191,8 +191,8 @@ def test_invalid_guide_fails_examiner_job(client):
 
 
 def test_system_prompts_carry_guide_rule_before_schema_rules():
-    from konkuk_engine import hermes_runner, inference_runner
-    from konkuk_engine.inference_runner import GUIDE, STRICT, SYSTEM
+    from study_engine import hermes_runner, inference_runner
+    from study_engine.inference_runner import GUIDE, STRICT, SYSTEM
     for skill in ('examiner', 'grader'):
         prompt = SYSTEM[skill]
         assert 'course_guide' in GUIDE and GUIDE in prompt

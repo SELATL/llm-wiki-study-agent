@@ -9,11 +9,11 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from konkuk_engine.app import create_app
-from konkuk_engine.core import Settings, parse_models
+from study_engine.app import create_app
+from study_engine.core import Settings, parse_models
 
 SOURCE = Path(__file__).resolve().parent / 'fixtures' / 'vault'
-RUNNER = Path(__file__).resolve().parent.parent / 'konkuk_engine' / 'hermes_runner.py'
+RUNNER = Path(__file__).resolve().parent.parent / 'study_engine' / 'hermes_runner.py'
 COURSE = '01_Sample_Course'
 FONT = os.environ.get('TEST_PDF_FONT', '/Library/Fonts/Arial Unicode.ttf')
 
