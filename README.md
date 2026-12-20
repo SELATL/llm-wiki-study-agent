@@ -22,9 +22,11 @@ flowchart LR
 먼저 Mac에 **Python 3.11 이상**과 **Node.js 22.12 이상**(npm 포함)이 설치되어 있어야 합니다. 런처가 nvm과 Homebrew 환경을 자동으로 찾습니다.
 *(선택 사항: 한글 시험지 PDF를 만들려면 한글 지원 TTF 글꼴이, 스캔한 PDF 글자를 읽으려면 Tesseract OCR과 한국어·영어 언어 데이터가 필요합니다.)*
 
-터미널에서 프로젝트 폴더로 이동한 뒤 아래 명령어를 순서대로 복사해 실행하세요. (기존 설정 파일이 있다면 덮어쓰지 않습니다.)
+터미널에서 저장소를 내려받고 프로젝트 폴더로 이동한 뒤 아래 명령어를 순서대로 실행하세요. *(이미 내려받았다면 해당 폴더로 이동만 하시면 되며, 기존 설정 파일은 덮어쓰지 않습니다.)*
 
 ```bash
+git clone https://github.com/SELATL/llm-wiki-study-agent.git
+cd llm-wiki-study-agent
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 (cd frontend && npm ci)
@@ -82,6 +84,17 @@ scripts/launcher.sh url
 
 > `frontend/.env`의 `VITE_API_BASE_URL` 항목은 비워 두세요. 별도 로그인 기능이 없으므로 신뢰하는 내 기기만 같은 Tailscale 계정에 연결해 사용하고, 외부 인터넷에 공개하지 마세요.
 
+### 앱처럼 쓰기 (PWA 홈 화면 추가)
+
+Safari에서 매번 주소를 입력하지 않고 일반 iPad 앱처럼 바로 열어 쓸 수 있습니다.
+
+1. Tailscale이 연결된 상태에서 iPad Safari로 위 주소에 접속합니다.
+2. 오른쪽 상단 **공유** 버튼을 누른 뒤 **홈 화면에 추가**를 선택합니다.
+3. 이름을 **`Study Agent`**로 저장해 홈 화면에 추가합니다.
+
+홈 화면 아이콘으로 실행하면 Safari 상단 주소창이 없는 전체 화면(`standalone`) 앱으로 열립니다.
+*(팁: 기존에 추가해 둔 아이콘이 있다면 먼저 삭제한 뒤 다시 추가해야 최신 아이콘과 전체 화면 설정이 적용됩니다.)*
+
 ### 서버 관리 명령어
 
 설정을 `.env` 파일에서 직접 바꿨다면 `restart`로 서버를 다시 켜 주세요. 실행 로그는 `.runtime/logs/` 폴더에 쌓입니다.
@@ -127,6 +140,14 @@ mkdir -p "$HOME/StudyVault" && cp -R tests/fixtures/vault/. "$HOME/StudyVault/"
   ```bash
   scripts/build_app.sh
   ```
+
+</details>
+
+<details>
+<summary>Windows 사용자 안내 (WSL 2 / 수동 실행)</summary>
+
+기본 원클릭 스크립트(`scripts/launcher.sh`)는 macOS와 Linux 환경을 기준으로 작성되어 있습니다.
+Windows 사용자는 **WSL 2(Ubuntu)** 환경에서 위 설치·실행 안내를 동일하게 실행하거나, 백엔드(`.venv\Scripts\python entrypoint.py`)와 프론트엔드(`cd frontend && npm run dev`)를 각각 수동으로 실행해 주세요.
 
 </details>
 
