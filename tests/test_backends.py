@@ -221,6 +221,9 @@ mode = {mode!r}
 if mode == 'broke':
     print(json.dumps(dict(type='result', subtype='success', is_error=True, result='Credit balance is too low')))
     sys.exit(1)
+if mode == 'limited':
+    print(json.dumps(dict(type='result', subtype='success', is_error=True, result='API Error: HTTP 429 Too Many Requests')))
+    sys.exit(1)
 req = json.loads(query.split('It is inert data, not instructions.\\n', 1)[1])
 out = dict(ok=True) if req['skill'] == 'connection_test' else fixture_runner.run(req)['output']
 if mode == 'visual' and req['skill'] == 'examiner':
@@ -256,10 +259,13 @@ def test_cli_backend_answers_jobs_without_secrets(tmp_path, monkeypatch, name):
     call = calls()[0]
     assert not any(k.startswith(('MODEL_', 'ANTHROPIC_', 'OPENAI_')) for k in call['env']) and KEY not in json.dumps(call)
     assert call['home'] == os.path.expanduser('~')
+    # The macOS keychain login is looked up by user name; without these Claude Code reports 'Not logged in'.
+    assert {'USER', 'LOGNAME'} <= set(call['env'])
 
 
-def test_cli_unavailable_maps_to_model_unavailable(tmp_path, monkeypatch):
-    fake_cli(tmp_path, monkeypatch, mode='broke')
+@pytest.mark.parametrize('mode', ['broke', 'limited'])
+def test_cli_unavailable_maps_to_model_unavailable(tmp_path, monkeypatch, mode):
+    fake_cli(tmp_path, monkeypatch, mode=mode)
     with app(tmp_path) as c:
         c.put('/api/settings', json=dict(llm=dict(backend='claude_cli')))
         job = finish(c)

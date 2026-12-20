@@ -17,12 +17,15 @@ RUNNER = Path(__file__).resolve().parent.parent / 'study_engine' / 'hermes_runne
 COURSE = '01_Sample_Course'
 FONT = os.environ.get('TEST_PDF_FONT', '/Library/Fonts/Arial Unicode.ttf')
 
-# Provider names drive the fake hermes below: 'broke' answers like an exhausted provider balance, 'flaky' like any other provider error.
+# Provider names drive the fake hermes below: 'broke' answers like an exhausted provider balance, 'limited' and 'gone' like a
+# rate limit (in a result event, or on stderr with no result event), 'flaky' like any other provider error.
 CHOICES = [
     dict(id='astra', label='GPT Astra', provider='openai-codex', model='gpt-astra-test'),
     dict(id='sol', label='GPT Sol', provider='openai-codex', model='gpt-sol-test'),
     dict(id='sonnet', label='Claude Sonnet', provider='broke', model='claude-sonnet-test'),
     dict(id='flaky', label='Flaky', provider='flaky', model='flaky-test'),
+    dict(id='limited', label='Limited', provider='limited', model='limited-test'),
+    dict(id='gone', label='Gone', provider='gone', model='gone-test'),
 ]
 ROUTES = {
     'examiner': dict(choice='astra', reasoning='medium'),
@@ -40,6 +43,11 @@ with open({log!r}, 'a') as f:
 provider = argv[argv.index('--provider') + 1] if '--provider' in argv else None
 if provider == 'broke':
     event = dict(type='result', exit_code=1, text='Billing or credits exhausted: HTTP 402 insufficient_quota')
+elif provider == 'limited':
+    event = dict(type='result', exit_code=1, text='Rate limited after 3 retries', error='HTTP 429: The usage limit has been reached')
+elif provider == 'gone':
+    sys.stderr.write('HTTP 429: Too Many Requests\\n')
+    sys.exit(1)
 elif provider == 'flaky':
     event = dict(type='result', exit_code=1, text='HTTP 500 upstream error')
 else:
@@ -164,6 +172,15 @@ def test_automatic_route_falls_back_on_exhausted_credit(tmp_path):
         {'--provider': 'broke', '--model': 'claude-sonnet-test', '--reasoning': 'medium'},
         {'--provider': 'openai-codex', '--model': 'gpt-sol-test', '--reasoning': 'medium'},
     ]
+
+
+@pytest.mark.parametrize('choice', ['limited', 'gone'])
+def test_rate_limit_falls_back_like_exhausted_credit(tmp_path, choice):
+    with live(tmp_path, ROUTES | dict(tutor=dict(choice=choice, reasoning='medium', fallback='sol'))) as (c, calls):
+        job = finish(c)
+    assert job['status'] == 'succeeded', job
+    assert job['result']['answered_by']['fallback_from'] == choice
+    assert [flags(a)['--provider'] for a in calls()] == [choice, 'openai-codex']
 
 
 def test_explicit_pick_never_falls_back(tmp_path):
