@@ -1,6 +1,6 @@
-# Study Agent OS
+# LLM wiki based Study Agent
 
-강의 자료와 풀이 기록을 **Obsidian에서 바로 읽을 수 있는 Markdown 파일**로 관리해 주는 개인용 AI 학습 에이전트입니다. 과목별로 시험지를 출제하고 답안을 채점하며, **LLM Wiki**에 반복해서 틀리는 문제와 오개념을 모아 다음 복습에 활용합니다.
+**강의 자료와 오답 노트를 Obsidian 마크다운 위키(LLM Wiki)로 자동 축적해, 시험 출제·채점·1:1 과외까지 한 번에 이어지는 내 컴퓨터 전용 AI 학습 에이전트입니다.**
 
 - **1:1 Interview**: 선택한 강의 자료를 바탕으로 꼬리 질문을 받으며 내가 정말 이해했는지 점검합니다.
 - **공학 시각화 & PDF 시험지**: 수식과 그래프를 화면에서 직접 살펴보고, 시험지를 PDF로 깔끔하게 내려받습니다.
@@ -10,7 +10,7 @@
 
 ```mermaid
 flowchart LR
-    Browser["Mac / iPad 브라우저"] <--> App["Study Agent OS<br/>(로컬 웹 대시보드 · API 서버)"]
+    Browser["Mac / iPad 브라우저"] <--> App["Study Agent<br/>(로컬 웹 대시보드 · API 서버)"]
     App <--> AI["AI 백엔드<br/>(Direct API / Claude Code / Codex / Hermes)"]
     App <--> Vault["Obsidian 볼트<br/>(강의 자료 · 시험 · 오답 Wiki)"]
 ```
@@ -70,7 +70,7 @@ scripts/launcher.sh open
 
 ## iPad에서 접속하기 (Tailscale)
 
-집이나 캠퍼스 어디서든 iPad Safari로 내 Mac의 Study Agent OS에 접속할 수 있습니다.
+집이나 캠퍼스 어디서든 iPad Safari로 내 Mac의 Study Agent에 접속할 수 있습니다.
 
 1. Mac과 iPad 모두에 [Tailscale](https://tailscale.com/)을 설치하고 **같은 Tailscale 계정**으로 로그인합니다.
 2. Mac에서 서버를 실행하면 Tailscale IP 주소가 있을 때 자동으로 그 주소(`5173` 포트)로 열리고, Tailscale이 꺼져 있으면 내 Mac(`127.0.0.1`)에서만 열립니다.
