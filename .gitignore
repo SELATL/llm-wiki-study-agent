@@ -29,6 +29,9 @@ generated_images/
 *.icns
 *.app/
 frontend/public/*.png
+!frontend/public/apple-touch-icon.png
+!frontend/public/icon-192.png
+!frontend/public/icon-512.png
 /vault/
 .obsidian/
 /workspace_vault/
