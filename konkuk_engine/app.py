@@ -6,6 +6,7 @@ import re
 import sqlite3
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import Response, JSONResponse
@@ -13,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, UploadFile
 from starlette.exceptions import HTTPException
 
-from . import runner
+from . import backends, runner, user_config
 from .core import COURSE, GUIDE_MAX, MEDIA, MAX, MODEL_SKILLS, RECORDS, ROLES, UUID, Error, Settings, Vault, check_guide, course_path, identifier, match, require, strict_json, to_utf8
 from .pipeline import Pipeline
 from .worker import Worker
@@ -134,23 +135,39 @@ def create_app(settings=None):
             logging.getLogger(__name__).error('invalid settings, serving 503: %s', exc)
             settings, settings_error = Settings(), True
     vault = Vault(settings.vault)
+    env_vault = settings.vault
     pipeline = Pipeline(settings, vault)
     worker = Worker(settings, pipeline.execute, pipeline.recover)
     pipeline.worker = worker
     ready = False
 
-    @asynccontextmanager
-    async def lifespan(_):
+    def refresh():
+        """Mark the app ready when settings and the current vault check out, starting the worker once."""
         nonlocal ready
         try:
             require(not settings_error and settings.runner_mode in ('fixture', 'live') and 0 < settings.upload_limit <= MAX and settings.queue_size > 0 and all(math.isfinite(x) and x > 0 for x in (settings.timeout, settings.queue_timeout)), 'service_unavailable', 503)
             if settings.runner_mode == 'live':
                 require(settings.command and all(isinstance(x, str) and x and '\x00' not in x for x in settings.command) and os.path.isabs(settings.command[0]) and os.access(settings.command[0], os.X_OK), 'service_unavailable', 503)
             vault.registry()
-            worker.start()
+            if not (worker.thread and worker.thread.is_alive()):
+                worker.start()
             ready = True
         except (Error, ValueError, OSError, sqlite3.Error):
-            pass
+            ready = False
+
+    def use_vault(path):
+        vault.root = settings.vault = path
+
+    @asynccontextmanager
+    async def lifespan(_):
+        nonlocal ready
+        stored, _ = user_config.load(settings.runtime)
+        if stored and stored.vault_path:
+            if user_config.usable(check := user_config.validate_vault(stored.vault_path, settings.runtime)):
+                use_vault(Path(check['path']))
+            else:
+                logging.getLogger(__name__).warning('stored vault_path is not an initialized, writable vault; using VAULT_PATH')
+        refresh()
         try:
             yield
         finally:
@@ -191,7 +208,8 @@ def create_app(settings=None):
         vault.registry()
         with worker.db() as db:
             db.execute('SELECT 1 FROM jobs LIMIT 1')
-        return {'status': 'ok', 'runner_mode': settings.runner_mode}
+        # live means a real model answers, whichever backend (RUNNER_MODE alone, or a backend saved in user_config).
+        return {'status': 'ok', 'runner_mode': 'fixture' if backends.active(settings)[0] == 'fixture' else 'live'}
 
     @app.get('/api/courses')
     def courses():
@@ -314,14 +332,128 @@ def create_app(settings=None):
     @app.post('/api/jobs', status_code=202)
     async def jobs(request: Request):
         check()
-        job = await run_in_threadpool(enqueue, request_job(await json_body(request), settings.choices))
+        job = await run_in_threadpool(enqueue, request_job(await json_body(request), backends.choices(settings)))
         return JSONResponse(job, status_code=202, headers={'Location': f"/api/jobs/{job['job_id']}"})
 
     @app.get('/api/models')
     def models():
         check()
-        defaults = {skill: dict(choice=r.choice, label=settings.choices[r.choice].label, reasoning=r.reasoning, fallback=r.fallback) for skill, r in settings.routes.items()}
-        return dict(choices=[c._asdict() for c in settings.choices.values()], defaults=defaults)
+        choices = backends.choices(settings)
+        defaults = {skill: dict(choice=r.choice, label=choices[r.choice].label, reasoning=r.reasoning, fallback=r.fallback) for skill, r in settings.routes.items()} if choices else {}
+        return dict(choices=[c._asdict() for c in choices.values()], defaults=defaults)
+
+    def settings_body():
+        stored, error = user_config.load(settings.runtime)
+        config = stored or user_config.UserConfig()
+        backend = backends.effective(settings, stored)
+        try:
+            vault.registry()
+            vault_ready = True
+        except Error:
+            vault_ready = False
+        d = config.llm.direct
+        branding = config.branding
+        env_workspace = os.environ.get('DASHBOARD_NAME') or os.environ.get('UNIVERSITY_NAME') or None
+        return dict(
+            needs_setup=not vault_ready or backend == 'fixture',
+            config_error=error,
+            sources=dict(llm='user_config' if config.llm.backend else 'env',
+                         vault='user_config' if config.vault_path and Path(config.vault_path) == vault.root else 'env',
+                         branding='user_config' if branding.app_name or branding.workspace_name else 'env'),
+            branding=dict(app_name=branding.app_name or os.environ.get('APP_NAME') or 'Study Agent OS', workspace_name=branding.workspace_name or env_workspace),
+            llm=dict(backend=backend,
+                     direct=dict(provider=d.provider, base_url=d.base_url, model=d.model, has_api_key=bool(d.api_key), api_key_masked=user_config.mask(d.api_key)),
+                     claude_cli=config.llm.claude_cli.model_dump(), codex_cli=config.llm.codex_cli.model_dump()),
+            detected=backends.detected(settings),
+            vault=dict(path=str(vault.root), ready=vault_ready, workspace_default=str(user_config.WORKSPACE)))
+
+    @app.get('/api/settings')
+    def get_settings():
+        return settings_body()
+
+    def busy():
+        """A vault switch must not strand a job or a pending wiki write in the old vault."""
+        if not (settings.runtime / 'jobs.sqlite3').exists():
+            return False
+        with worker.db() as db:
+            try:
+                intents = db.execute('SELECT count(*) FROM intents').fetchone()[0]
+                jobs = db.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','running')").fetchone()[0] if ready else 0
+            except sqlite3.OperationalError:
+                return False
+        return bool(intents or jobs)
+
+    def update_settings(data):
+        # One writer at a time, so concurrent saves cannot drop each other's fields.
+        with worker.lock:
+            config = user_config.merge(user_config.load(settings.runtime)[0], data)
+            target = None
+            if 'vault_path' in data:
+                if config.vault_path:
+                    check = user_config.validate_vault(config.vault_path, settings.runtime)
+                    require(check['error'] is None and check['is_dir'] and check['writable'], 'vault_invalid')
+                    require(check['initialized'], 'vault_not_initialized')
+                    config = config.model_copy(update=dict(vault_path=check['path']))
+                target = Path(config.vault_path) if config.vault_path else env_vault
+            switch = target is not None and target != vault.root
+            if switch:
+                if ready:
+                    pipeline.recover()
+                require(not busy(), 'settings_busy', 409)
+            user_config.save(settings.runtime, config)
+            if switch:
+                use_vault(target)
+            if switch or (target is not None and not ready):
+                refresh()
+        return settings_body()
+
+    @app.put('/api/settings')
+    async def put_settings(request: Request):
+        return await run_in_threadpool(update_settings, await json_body(request))
+
+    TEST_HINTS = {
+        'model_unavailable': '모델을 쓸 수 없습니다. 크레딧·로그인 상태와 모델 이름을 확인하세요.',
+        'runner_failed': '연결하지 못했습니다. API 키, Base URL, CLI 설치·로그인 상태를 확인하세요.',
+        'runner_output_invalid': '응답은 왔지만 형식이 맞지 않습니다. 다른 모델을 골라 보세요.',
+        'execution_timeout': '30초 안에 응답이 없습니다. 네트워크나 모델 상태를 확인하세요.',
+        'not_configured': '선택한 백엔드에 필요한 설정(API 키, 모델 이름, CLI 설치)이 비어 있습니다.',
+    }
+
+    def test_llm(data):
+        require(isinstance(data, dict) and set(data) <= {'llm'})
+        stored, _ = user_config.load(settings.runtime)
+        config = user_config.merge(stored, {'llm': data['llm']} if 'llm' in data else {})
+        backend = backends.effective(settings, config)
+        started = time.monotonic()
+        try:
+            require(backend != 'fixture' and (backend != 'hermes' or backends.hermes_ok(settings)), 'not_configured')
+            settings.runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
+            out, _ = runner.execute(settings, worker.stop, dict(skill='connection_test', course='', record_type='sample'), {}, started + 30, llm=(backend, config))
+            require(out.get('ok') is True, 'runner_output_invalid')
+        except Error as exc:
+            code = exc.body['code'] if exc.body['code'] in TEST_HINTS else 'runner_failed'
+            return dict(ok=False, backend=backend, error=code, message=TEST_HINTS[code])
+        return dict(ok=True, backend=backend, latency_ms=round((time.monotonic() - started) * 1000))
+
+    @app.post('/api/settings/test-llm')
+    async def post_test_llm(request: Request):
+        return await run_in_threadpool(test_llm, await json_body(request))
+
+    @app.post('/api/settings/vault/validate')
+    async def validate_vault(request: Request):
+        data = await json_body(request)
+        require(isinstance(data, dict) and set(data) == {'path'})
+        return await run_in_threadpool(user_config.validate_vault, data['path'], settings.runtime)
+
+    def init_vault(path):
+        with worker.lock:
+            return user_config.init_vault(path, settings.runtime)
+
+    @app.post('/api/settings/vault/init')
+    async def post_init_vault(request: Request):
+        data = await json_body(request)
+        require(isinstance(data, dict) and (set(data) == {'path'} or (set(data) == {'use_workspace_default'} and data['use_workspace_default'] is True)))
+        return await run_in_threadpool(init_vault, data['path'] if 'path' in data else str(user_config.WORKSPACE))
 
     @app.get('/api/jobs/{job_id}')
     def job(job_id: str):

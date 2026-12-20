@@ -45,6 +45,10 @@ const MESSAGES: Record<string, string> = {
   attachment_unreadable: '첨부 자료를 읽을 수 없습니다.',
   unknown_model: '알 수 없는 모델입니다.',
   model_unavailable: '선택한 모델을 지금 쓸 수 없습니다 (크레딧/할당량 부족).',
+  vault_invalid: '볼트 경로를 쓸 수 없습니다. 존재하는 폴더의 절대 경로인지, 쓰기 권한이 있는지 확인해 주세요.',
+  vault_not_initialized: '볼트가 아직 초기화되지 않았습니다. 먼저 Wiki 구조 초기화를 눌러 주세요.',
+  settings_busy: '실행 중인 작업이 있어 지금은 설정을 바꿀 수 없습니다. 작업이 끝난 뒤 다시 저장해 주세요.',
+  not_configured: 'LLM 백엔드 설정이 비어 있습니다. API 키나 모델 등 필요한 값을 입력해 주세요.',
   feedback_not_final: '검토가 끝나지 않은 피드백은 위키에 반영되지 않습니다.',
 };
 

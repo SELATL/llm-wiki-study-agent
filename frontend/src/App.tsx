@@ -3,17 +3,21 @@ import {
   createCourse,
   fetchJob,
   getCourses,
+  getSettings,
   RECORD_TYPE,
   setCourseArchived,
   TERMINAL_STATUSES,
   type Course,
   type NewCourse,
+  type Settings,
 } from './api';
+import { SettingsModal } from './components/SettingsModal';
 import { Sidebar, TopBar } from './components/Shell';
 import { ErrorNotice } from './components/ui';
 import { toErrorInfo, type ErrorInfo } from './lib/errors';
 import { type Tracked } from './lib/derive';
 import type { Place, Section } from './lib/nav';
+import { changesData, displayName } from './lib/settings';
 import { WeaknessWiki } from './pages/WeaknessWiki';
 import { UploadPage, type UploadIntent } from './pages/UploadPage';
 import { ExamPage } from './pages/ExamPage';
@@ -76,7 +80,13 @@ export default function App() {
   // Handed to the upload page once, by the navigation that opens it.
   const [intent, setIntent] = useState<UploadIntent | undefined>();
   const [coursesError, setCoursesError] = useState<ErrorInfo | null>(null);
+  const [coursesLoaded, setCoursesLoaded] = useState(false);
   const [state, setState] = useState<Persisted>(loadState);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [settingsError, setSettingsError] = useState<ErrorInfo | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  // Bumped when saved settings change what the server serves, so courses and pages load again.
+  const [dataVersion, setDataVersion] = useState(0);
 
   const stateRef = useRef(state);
   useEffect(() => {
@@ -84,15 +94,48 @@ export default function App() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   }, [state]);
 
+  const loadSettings = (open: boolean) => {
+    let alive = true;
+    setSettingsError(null);
+    getSettings().then(
+      (s) => {
+        if (!alive) return;
+        setSettings(s);
+        if (open && s.needs_setup) setSettingsOpen(true);
+      },
+      (e: unknown) => {
+        if (alive) setSettingsError(toErrorInfo(e));
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  };
+  // Opens the settings by itself only on this first load, and only when the server asks for setup.
+  useEffect(() => loadSettings(true), []);
+
+  const name = displayName(settings);
   useEffect(() => {
+    document.title = `${name} LLM Wiki · 학습 대시보드`;
+  }, [name]);
+
+  const onSettingsSaved = (next: Settings) => {
+    if (changesData(settings, next)) setDataVersion((v) => v + 1);
+    setSettings(next);
+    if (!next.needs_setup) setSettingsOpen(false);
+  };
+
+  useEffect(() => {
+    setCoursesError(null);
     getCourses().then(
       (list) => {
         setCourses(list);
+        setCoursesLoaded(true);
         setPlace((p) => ({ ...p, course: pick(p.course, list.filter((c) => !c.archived)) }));
       },
       (e: unknown) => setCoursesError(toErrorInfo(e)),
     );
-  }, []);
+  }, [dataVersion]);
 
   // Poll every unfinished job through its Location URL until it reaches a terminal status.
   useEffect(() => {
@@ -128,6 +171,8 @@ export default function App() {
   const selected = pick(place.course, active);
   const at: Place = { course: selected, section: place.section };
   const title = courses.find((c) => c.id === selected)?.title ?? selected;
+  // Pages query the selected course, so they render only once it is a real, active course.
+  const ready = active.some((c) => c.id === selected);
 
   // Each place starts at the top, not at the scroll offset of the one before.
   const mainRef = useRef<HTMLElement>(null);
@@ -161,6 +206,7 @@ export default function App() {
   return (
     <div className="flex h-full bg-[#f0f4f9] text-slate-800">
       <Sidebar
+        name={name}
         active={active}
         archived={archived}
         at={at}
@@ -169,17 +215,32 @@ export default function App() {
         onSetArchived={onSetArchived}
       />
       <div className="flex min-w-0 flex-1 flex-col bg-white md:my-2 md:mr-2 md:rounded-[28px]">
-        <TopBar courseTitle={title} at={at} />
+        <TopBar
+          courseTitle={ready ? title : null}
+          at={at}
+          needsSetup={settings?.needs_setup === true}
+          onSettings={() => setSettingsOpen(true)}
+        />
         <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto">
           {coursesError ? (
             <div className="px-8 pt-6">
               <ErrorNotice info={coursesError} />
             </div>
           ) : null}
-          {at.section === 'wiki' ? <WeaknessWiki key={selected} course={selected} /> : null}
-          {at.section === 'upload' ? (
+          {coursesLoaded && !ready && !coursesError ? (
+            <div className="px-8 pt-10">
+              <div className="rounded-3xl bg-[#f8fafd] p-8 text-slate-700 ring-1 ring-slate-200">
+                <h2 className="text-lg font-semibold text-slate-900">아직 과목이 없습니다</h2>
+                <p className="mt-2 text-sm leading-6">
+                  왼쪽의 <span className="font-medium text-blue-700">+ 새 과목 추가</span>로 첫 과목을 만든 뒤 강의 자료를 올려 시작하세요.
+                </p>
+              </div>
+            </div>
+          ) : null}
+          {ready && at.section === 'wiki' ? <WeaknessWiki key={`${selected}:${dataVersion}`} course={selected} /> : null}
+          {ready && at.section === 'upload' ? (
             <UploadPage
-              key={selected}
+              key={`${selected}:${dataVersion}`}
               course={selected}
               intent={intent}
               rememberedNames={state.names}
@@ -188,9 +249,9 @@ export default function App() {
               onOpenExams={() => go('exam')}
             />
           ) : null}
-          {at.section === 'exam' ? (
+          {ready && at.section === 'exam' ? (
             <ExamPage
-              key={selected}
+              key={`${selected}:${dataVersion}`}
               course={selected}
               courseTitle={title}
               tracked={tracked}
@@ -200,6 +261,15 @@ export default function App() {
           ) : null}
         </main>
       </div>
+      {settingsOpen ? (
+        <SettingsModal
+          saved={settings}
+          loadError={settingsError}
+          onRetry={() => loadSettings(false)}
+          onSaved={onSettingsSaved}
+          onClose={() => setSettingsOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }

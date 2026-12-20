@@ -31,3 +31,4 @@ generated_images/
 frontend/public/*.png
 /vault/
 .obsidian/
+/workspace_vault/

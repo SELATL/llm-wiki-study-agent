@@ -20,6 +20,11 @@
 | GET | `/api/courses/{course}/wiki` | 200 | `WikiSnapshot` |
 | GET | `/api/courses/{course}/exams` | 200 | `{"exams":[...]}` (아래 시험 목록, 회차 순) |
 | GET | `/api/courses/{course}/sources` | 200 | `{"sources":[...]}` (아래 자료 목록, 오래된 순) |
+| GET | `/api/settings` | 200 | `Settings` (아래 설정과 온보딩. 볼트가 준비되지 않아도 동작) |
+| PUT | `/api/settings` | 200 | `Settings` |
+| POST | `/api/settings/test-llm` | 200 | `{"ok":true,"backend":"direct","latency_ms":812}` 또는 `{"ok":false,...}` |
+| POST | `/api/settings/vault/validate` | 200 | `VaultCheck` |
+| POST | `/api/settings/vault/init` | 200 | `{"path","created","existing","validate"}` |
 
 ## 과목 관리
 
@@ -153,6 +158,86 @@
 - `01_Lectures/{sample|live}/lec-<UUIDv4>.{pdf,jpg,png,txt,md}`, `03_Submissions/{sample|live}/sub-<UUIDv4>.{…}` 이름의 일반 파일만 담는다(심볼릭 링크·하드 링크·20 MiB 초과 제외). 폴더가 없으면 빈 목록. 조건에 맞지 않거나 읽을 수 없는 파일은 빠지고 전체 요청은 실패하지 않는다(서버 로그에 파일명만 경고).
 - 오류: 과목 ID 형식 위반 400 `invalid_path`, 미등록 과목 404 `course_not_found`.
 
+## 설정과 온보딩 (2026-12-20)
+
+대시보드 ⚙ 설정 화면이 쓰는 API다. 모두 위 요청 출처 검사를 그대로 거치며, 볼트가 없거나 준비되지 않아 다른 API가 503일 때도 동작한다.
+
+**저장 위치와 우선순위.** 사용자가 저장한 값은 `<RUNTIME_DIR>/user_config.json`(기본 `.runtime/`, git 제외)에 둔다. 임시 파일에 쓴 뒤 교체하며 권한은 매번 `0600`으로 맞춘다. 파일이 없거나 필드가 `null`이면 `.env` 값을 그대로 쓴다. 그래서 이 파일이 없는 기존 설치(`.env`의 `RUNNER_MODE`, `HERMES_CMD`, `MODEL_CHOICES`/`TASK_MODELS`, `VAULT_PATH`)는 동작이 바뀌지 않는다. 파일을 읽을 수 없거나 형식이 틀리면 무시하고 `.env`를 쓰며, 서버 로그에는 내용 없이 경고만 남기고 `config_error: true`로 알린다. 다음 저장이 파일을 새로 쓴다.
+
+| 항목 | 파일 값이 있을 때 | 없을 때 (`.env`) |
+|---|---|---|
+| LLM 백엔드 `llm.backend` | `direct`·`claude_cli`·`codex_cli`·`hermes` | `RUNNER_MODE=fixture` → fixture, `live` → `HERMES_CMD` 그대로 |
+| 볼트 `vault_path` | 절대 경로, 쓰기 가능, `00_System/courses.yml`이 있을 때만 `VAULT_PATH` 대신 사용 | `VAULT_PATH` |
+| 브랜딩 | `app_name`, `workspace_name` | `APP_NAME`, `DASHBOARD_NAME` 또는 `UNIVERSITY_NAME` |
+
+`hermes`는 `.env`의 `HERMES_CMD`와 모델 라우팅을 그대로 쓴다. 모델 라우팅(`MODEL_CHOICES`/`TASK_MODELS`)과 작업별 `model` 선택은 hermes 경로(과 fixture)에서만 적용된다. `direct`·`claude_cli`·`codex_cli`에서는 `GET /api/models`가 `{"choices":[],"defaults":{}}`이고 작업에 `model`을 보내면 400 `unknown_model`이다. LLM 설정은 작업마다 새로 읽으므로 저장 즉시 다음 호출부터 적용된다.
+
+**백엔드.** 모든 백엔드는 같은 runner 프로토콜을 쓰는 자식 프로세스라서 시간 제한·중단·출력 한도·프로세스 그룹 종료가 동일하게 적용된다.
+
+| backend | 실행 | 그림 검수 |
+|---|---|---|
+| `direct` | `inference_runner.py`. `openai`는 `https://api.openai.com/v1/chat/completions`, `anthropic`은 `https://api.anthropic.com/v1/messages`(`x-api-key`, `anthropic-version: 2023-06-01`), `openai_compatible`은 `base_url` + `/chat/completions`. API 키는 자식 프로세스 환경 변수로만 넘기고 argv·로그·응답에 남기지 않는다 | 설정한 모델로 1회 (대체 없음) |
+| `claude_cli` | `cli_runner.py --cli claude`. `claude -p --output-format json --tools "" --strict-mcp-config --mcp-config '{"mcpServers":{}}' --safe-mode --disable-slash-commands --no-session-persistence --permission-mode dontAsk [--model]`, 프롬프트는 stdin | 생략 |
+| `codex_cli` | `cli_runner.py --cli codex`. `codex exec --json --ephemeral --skip-git-repo-check --ignore-user-config --ignore-rules --sandbox read-only -c approval_policy="never" -c web_search="disabled"`, 그리고 `shell_tool`·`unified_exec`·`view_image`·`image_generation`·`apps`·`plugins`·`multi_agent`·`computer_use`·`browser_use`·`hooks` 기능을 `--disable`한다. 명령 실행·파일 변경 같은 도구 이벤트가 나오면 실패 처리한다 | 생략 |
+| `hermes` | `HERMES_CMD` + 라우팅 플래그 (기존과 동일) | 기존 규칙 (`claude-sonnet` → `gpt-sol`) |
+
+CLI 백엔드는 각 CLI의 자체 로그인(`HOME`)으로 인증하며 이 앱의 API 키를 받지 않는다. 크레딧·로그인·모델 없음처럼 알아볼 수 있는 실패는 `model_unavailable`, 나머지는 `runner_failed`다. 그림 검수를 생략하면 시험지는 그대로 만들어지고 `visual_review: "skipped"`와 안내 문구가 붙는다. 필요한 설정(키, 모델 이름, CLI 설치)이 비어 있으면 작업은 `not_configured`로 실패한다.
+
+### `GET /api/settings`
+
+```json
+{"needs_setup":true,"config_error":false,
+ "sources":{"llm":"env","vault":"env","branding":"env"},
+ "branding":{"app_name":"Study Agent OS","workspace_name":null},
+ "llm":{"backend":"fixture",
+        "direct":{"provider":"openai","base_url":null,"model":null,"has_api_key":false,"api_key_masked":null},
+        "claude_cli":{"model":null},"codex_cli":{"model":null}},
+ "detected":{"claude":false,"codex":false,"hermes":false},
+ "vault":{"path":"/abs/vault","ready":false,"workspace_default":"/abs/project/workspace_vault"}}
+```
+
+- API 키 원문은 어떤 응답에도 없다. `api_key_masked`는 앞 3자 + `...` + 끝 4자(`sk-...1234`), 12자 미만이면 `...`과 끝 2자 이하.
+- `llm.backend`는 실제로 쓰이는 백엔드다(파일에 없고 `RUNNER_MODE=live`이면 `hermes`). `needs_setup`은 볼트가 준비되지 않았거나 백엔드가 fixture일 때 `true`.
+- `detected.claude`·`codex`는 서버 `PATH`와 `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`에서 실행 파일을 찾았는지, `hermes`는 `HERMES_CMD`의 첫 항목이 실행 가능한 절대 경로인지다.
+- `vault.ready`는 현재 볼트의 `00_System/courses.yml`을 읽을 수 있는지다.
+
+### `PUT /api/settings`
+
+본문은 저장 형식의 일부 `{"branding"?, "llm"?, "vault_path"?}`이며 보낸 필드만 바뀐다. 빈 문자열은 `null`(미설정)과 같다. `llm.direct.api_key`는 생략하면 유지, `""`이면 삭제, 문자열이면 교체한다. `llm.backend: null`이나 `vault_path: null`은 `.env` 설정으로 되돌린다.
+
+```json
+{"llm":{"backend":"direct","direct":{"provider":"openai_compatible","base_url":"https://gateway.example/v1","model":"model-name","api_key":"sk-..."}}}
+```
+
+- 검사: `backend`·`provider` 열거값, `base_url`은 https(루프백 `127.0.0.1`·`::1`·`localhost`만 http 허용)이며 계정·쿼리·조각 없음, 모델 이름은 `[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}`, 이름은 80자 이하·제어 문자 없음, 알 수 없는 필드 없음. 위반은 422 `validation_error`이고 아무것도 저장하지 않는다.
+- `vault_path`는 아래 검증을 통과하고 쓰기 가능해야 한다(아니면 422 `vault_invalid`). `00_System/courses.yml`이 없으면 422 `vault_not_initialized`. 볼트를 바꾸면 작업 잠금 안에서 볼트 루트를 교체하고, 준비되지 않았던 앱은 이때 준비 상태가 된다(작업 처리기 시작). 대기·실행 중인 작업이나 끝나지 않은 위키 쓰기가 있으면 409 `settings_busy`.
+- 응답은 `GET /api/settings`와 같다.
+
+### `POST /api/settings/test-llm`
+
+본문 `{}` 또는 `{"llm":{...}}`. 보낸 초안을 저장된 설정 위에 겹쳐 시험하며 저장하지 않는다(키를 생략하면 저장된 키). 고른 백엔드로 `connection_test` 스킬(`{"ok":true}`만 돌려받음)을 30초 제한으로 한 번 호출한다.
+
+- 성공 `{"ok":true,"backend":"direct","latency_ms":812}`.
+- 실패 `{"ok":false,"backend":"claude_cli","error":"model_unavailable","message":"모델을 쓸 수 없습니다. ..."}`. `error`는 `model_unavailable`·`runner_failed`·`runner_output_invalid`·`execution_timeout`·`not_configured`(fixture, 키·모델 누락, CLI 미설치, `HERMES_CMD` 없음) 중 하나이고 `message`는 비밀값 없는 한국어 안내다.
+
+### `POST /api/settings/vault/validate`
+
+본문 `{"path":"/abs/path"}`(`~`는 홈으로 펼침). 아무것도 만들지 않는다.
+
+```json
+{"path":"/abs/path","exists":true,"is_dir":true,"writable":true,"obsidian":true,"initialized":false,"error":null}
+```
+
+`obsidian`은 `.obsidian/` 폴더가 있는지, `initialized`는 `00_System/courses.yml`이 있고 형식이 맞는지다. `error`는 `null` 또는 `invalid_path`(문자열 아님·빈 값·제어 문자), `not_absolute`(상대 경로·`..`), `inside_runtime`(런타임 폴더 안이거나 그 상위, 예: 프로젝트 루트), `symlink`(경로 어딘가에 심볼릭 링크. 볼트는 링크를 따라가지 않으므로 실제 경로를 입력해야 한다).
+
+### `POST /api/settings/vault/init`
+
+본문 `{"path":"/abs/path"}` 또는 `{"use_workspace_default":true}`(프로젝트의 `workspace_vault/`, git 제외). 앱이 볼트 수준에서 읽는 파일 중 없는 것만 만들고 기존 파일은 절대 덮어쓰지 않는다(`O_EXCL`). 대상 폴더가 없으면 부모가 있을 때만 그 폴더 하나를 만든다.
+
+- 만드는 것: `00_System/`, `00_System/courses.yml`(`schema_version: 1`, `courses: []`), `00_System/weakness_log.md`(빈 약점 원장). 과목 폴더(`01_Lectures`…`05_Wiki`, `COURSE.md`)는 과목을 추가할 때(`POST /api/courses`), `assets/`는 첫 그림을 저장할 때 생기므로 여기서 만들지 않는다.
+- 응답 `{"path":"/abs/path","created":[".","00_System","00_System/courses.yml","00_System/weakness_log.md"],"existing":[],"validate":{...}}`. 경로는 볼트 상대이고 `.`은 볼트 폴더 자체다.
+- 활성 볼트는 바꾸지 않는다. 이어서 `PUT /api/settings {"vault_path": ...}`를 보낸다. 검증 오류가 있거나 부모 폴더가 없으면 422 `vault_invalid`.
+
 ## 오류
 
 ```json
@@ -164,14 +249,14 @@
 | 400 | `invalid_request`, `invalid_path`, `unknown_model` |
 | 403 | `forbidden_origin` |
 | 404 | `course_not_found`, `file_not_found`, `job_not_found` |
-| 409 | `course_exists`, `wiki_schema_conflict`, `curation_conflict` |
+| 409 | `course_exists`, `wiki_schema_conflict`, `curation_conflict`, `settings_busy` |
 | 413 | `upload_too_large` |
 | 415 | `unsupported_media`, `content_mismatch` |
-| 422 | `validation_error`, `exam_guide_invalid`, `pdf_glyph_unsupported`, `pdf_render_failed`, `pdf_page_limit` (PDF 100쪽 초과) |
+| 422 | `validation_error`, `vault_invalid`, `vault_not_initialized`, `exam_guide_invalid`, `pdf_glyph_unsupported`, `pdf_render_failed`, `pdf_page_limit` (PDF 100쪽 초과) |
 | 429 | `queue_full` |
 | 503 | `service_unavailable`, `wiki_recovery_conflict`, `pdf_font_unavailable` |
 
-작업 예외: `queue_timeout`, `execution_timeout`, `worker_interrupted`, `runner_failed`, `runner_output_invalid`, `runner_output_limit`, `input_too_large`, `lecture_unreadable`, `attachment_unreadable`, `exam_guide_invalid`, `feedback_not_final`, `model_unavailable`(고른 모델 또는 대체까지 크레딧·할당량 소진) 등. 오류 상세에 원시 모델 출력을 담지 않는다.
+작업 예외: `queue_timeout`, `execution_timeout`, `worker_interrupted`, `runner_failed`, `runner_output_invalid`, `runner_output_limit`, `input_too_large`, `lecture_unreadable`, `attachment_unreadable`, `exam_guide_invalid`, `feedback_not_final`, `model_unavailable`(고른 모델 또는 대체까지 크레딧·할당량 소진), `not_configured`(설정 화면에서 고른 백엔드의 키·모델·CLI가 비어 있음) 등. 오류 상세에 원시 모델 출력을 담지 않는다.
 
 실행과 미검증 항목은 [README](README.md), 문서/runner 스키마 원 계약은 [ARCHITECTURE](ARCHITECTURE.md) 참조.
 
@@ -207,7 +292,7 @@
 
 PDF 내보내기는 같은 과목의 허용된 이미지 경로만 Vault로 읽어 base64 PNG와 마크다운을 미디어 자식 프로세스에 전달한다. 미디어 프로세스는 이미지 경로를 직접 열거나 URL을 가져오지 않는다. 최대 폭 460pt·높이 620pt에 원래 종횡비를 유지하여 배치한다. 렌더러와 PDF는 같은 한도(`visual_child.PNG_LIMIT` 4MiB, `MAX_PIXELS` 1천만 화소)를 쓴다. SVG는 기본 2배로 그리되 이 화소 한도 안으로 배율을 줄인다(1600×1600 → 3161×3161). 그림 파일이 없거나 PNG가 아니거나 손상되었으면(심볼릭 링크 포함) PDF 전체를 실패시키지 않고 그 자리에 `[그림을 불러오지 못했습니다: 파일명]`을 넣는다.
 
-시각화가 있는 시험은 내부 `visual_review` 호출로 본문·루브릭·PNG를 함께 검수한다. 이 내부 작업은 `/api/jobs`로 직접 제출하는 스킬이 아니다. `claude-sonnet` 선택지를 medium effort로 호출하고, 크레딧 소진(402) 또는 모델 사용 불가이면 `gpt-sol`로 최대 한 번 대체한다. 다른 장애, 모델 미설정, fixture 모드, 직접 HTTP 러너의 모델 라우팅 미지원 환경은 검수 생략 안내를 시험지에 남긴다. 사용자가 고른 **출제 모델**과 기존 수동 선택 폴백 규칙은 바꾸지 않는다.
+시각화가 있는 시험은 내부 `visual_review` 호출로 본문·루브릭·PNG를 함께 검수한다. 이 내부 작업은 `/api/jobs`로 직접 제출하는 스킬이 아니다. `claude-sonnet` 선택지를 medium effort로 호출하고, 크레딧 소진(402) 또는 모델 사용 불가이면 `gpt-sol`로 최대 한 번 대체한다. 다른 장애, 모델 미설정, fixture 모드, 직접 HTTP 러너의 모델 라우팅 미지원 환경은 검수 생략 안내를 시험지에 남긴다. 설정 화면에서 고른 백엔드가 `direct`이면 그 모델로 한 번만 검수하고, `claude_cli`·`codex_cli`는 이미지를 받지 않으므로 검수를 생략한다(아래 설정과 온보딩). 사용자가 고른 **출제 모델**과 기존 수동 선택 폴백 규칙은 바꾸지 않는다.
 
 검수 의견에 따른 전체 시험 재생성은 최대 1회다. 수정 질문의 출처·루브릭 검증을 다시 수행한다. 수정본의 렌더링/검증 실패 시 원본을 유지한다. 수정본은 추가 자동 검수 없이 제공됨을 명시한다. 작업 결과에는 선택 필드 `visual_review` (`not_requested`, `skipped`, `reviewed`, `reviewed_fallback`, `revised_once`, `revision_failed`)와 `visualization_warnings`가 추가된다. `answered_by`는 기존처럼 출제·응답 모델을 가리킨다.
 

@@ -445,3 +445,100 @@ export async function sendInterview(course: string, session: Interview | null, i
     await new Promise(resolve => window.setTimeout(resolve, 750));
   }
 }
+
+export type Backend = 'fixture' | 'direct' | 'claude_cli' | 'codex_cli' | 'hermes';
+/** Backends a user can choose; fixture is only the fallback when nothing is configured. */
+export type ChosenBackend = Exclude<Backend, 'fixture'>;
+export type Provider = 'openai' | 'anthropic' | 'openai_compatible';
+export type SettingsSource = 'user_config' | 'env';
+
+/** GET /api/settings. Never carries the API key itself, only its mask. */
+export interface Settings {
+  needs_setup: boolean;
+  /** The stored user_config.json could not be read, so .env values apply. */
+  config_error: boolean;
+  sources: { llm: SettingsSource; vault: SettingsSource; branding: SettingsSource };
+  branding: { app_name: string | null; workspace_name: string | null };
+  llm: {
+    backend: Backend;
+    direct: {
+      provider: Provider;
+      base_url: string | null;
+      model: string | null;
+      has_api_key: boolean;
+      api_key_masked: string | null;
+    };
+    claude_cli: { model: string | null };
+    codex_cli: { model: string | null };
+  };
+  detected: { claude: boolean; codex: boolean; hermes: boolean };
+  vault: { path: string | null; ready: boolean; workspace_default: string };
+}
+
+export interface LlmPatch {
+  backend: ChosenBackend;
+  /** api_key omitted keeps the stored key, "" clears it. */
+  direct: { provider: Provider; base_url: string | null; model: string | null; api_key?: string };
+  claude_cli: { model: string | null };
+  codex_cli: { model: string | null };
+}
+
+export interface SettingsPatch {
+  branding?: Settings['branding'];
+  llm?: LlmPatch;
+  vault_path?: string;
+}
+
+export type LlmTestResult =
+  | { ok: true; backend: Backend; latency_ms: number }
+  | { ok: false; backend: Backend; error: string; message: string };
+
+export interface VaultCheck {
+  path: string;
+  exists: boolean;
+  is_dir: boolean;
+  writable: boolean;
+  obsidian: boolean;
+  initialized: boolean;
+  error: string | null;
+}
+
+export interface VaultInit {
+  path: string;
+  created: string[];
+  existing: string[];
+  validate: VaultCheck;
+}
+
+async function sendJson<T>(path: string, method: 'POST' | 'PUT', body: object): Promise<T> {
+  const res = await send(absoluteUrl(path), {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return (await res.json()) as T;
+}
+
+export async function getSettings(): Promise<Settings> {
+  const res = await send(absoluteUrl('/api/settings'));
+  return (await res.json()) as Settings;
+}
+
+/** Errors: 409 settings_busy while a job runs, 422 vault_invalid / vault_not_initialized. */
+export function saveSettings(patch: SettingsPatch): Promise<Settings> {
+  return sendJson('/api/settings', 'PUT', patch);
+}
+
+/** Tests the draft merged over the stored config; a missing api_key uses the stored key. */
+export function testLlm(llm: LlmPatch): Promise<LlmTestResult> {
+  return sendJson('/api/settings/test-llm', 'POST', { llm });
+}
+
+export function validateVault(path: string): Promise<VaultCheck> {
+  return sendJson('/api/settings/vault/validate', 'POST', { path });
+}
+
+/** Creates only the missing pieces; never switches the active vault (saveSettings does). */
+export function initVault(target: { path: string } | { use_workspace_default: true }): Promise<VaultInit> {
+  return sendJson('/api/settings/vault/init', 'POST', target);
+}
