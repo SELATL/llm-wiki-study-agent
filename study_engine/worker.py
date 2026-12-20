@@ -78,8 +78,8 @@ class Worker:
         jid = identifier('job')
         data = {k: req[k] for k in ('skill', 'course', 'record_type')}
         data.update(job_id=jid, status='queued', created_at=now(), started_at=None, finished_at=None, result=None, error=None)
-        if req['skill'] in ('examiner', 'grader'):
-            req['output_id'] = identifier('exam' if req['skill'] == 'examiner' else 'fb')
+        if req['skill'] in ('examiner', 'grader', 'notes'):
+            req['output_id'] = identifier(dict(examiner='exam', grader='fb', notes='note')[req['skill']])
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             require(not self.stop.is_set() and self.thread and self.thread.is_alive(), 'service_unavailable', 503)

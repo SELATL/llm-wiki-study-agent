@@ -19,6 +19,13 @@ def run(request):
             quote = segment['text'].strip()[:1000]
             answers, targets = [quote], []
         output = {'questions': [dict(id='q01', prompt=prompt, criteria=[dict(id=f'c{i:02}', answer=a, points=1) for i, a in enumerate(answers, 1)], source_refs=[dict(lecture_id=lec['id'], locator=segment['locator'], quote=quote)], target_issue_ids=targets)]}
+    elif skill == 'notes':
+        lec = data['lectures'][0]
+        segment = next(s for s in lec['segments'] if s['text'].strip())
+        quote = segment['text'].strip()[:500]
+        markdown = (f'## 핵심 개념\n\n- {quote}\n\n> 꼭 기억할 점: {quote}\n\n'
+                    '## 비교\n\n| 항목 | 내용 |\n| --- | --- |\n| 근거 | 강의 자료 |\n\n## 주의할 함정\n\n- 근거 없는 내용을 외우지 않는다.')
+        output = dict(title='요점 정리', markdown=markdown, source_refs=[dict(lecture_id=lec['id'], locator=segment['locator'], quote=quote)])
     elif skill == 'grader':
         segments = data['submission']['segments']
         items = []

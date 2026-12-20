@@ -64,6 +64,12 @@ class ExamOut(Strict):
     questions: series(Question, 1, 20)
 
 
+class NotesOut(Strict):
+    title: text(120)
+    markdown: text(30000)
+    source_refs: series(LectureRef, 1, 20)
+
+
 class Exam(ExamOut):
     schema_version: Literal[1]
     id: id_type('exam')

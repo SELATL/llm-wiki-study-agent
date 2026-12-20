@@ -82,6 +82,13 @@
 ```json
 {"skill":"grader","course":"01_Sample_Course","record_type":"sample","exam_id":"exam-10000000-0000-4000-8000-000000000002","submission_id":"sub-10000000-0000-4000-8000-000000000003"}
 ```
+
+```json
+{"skill":"notes","course":"01_Sample_Course","record_type":"sample","lecture_ids":["lec-10000000-0000-4000-8000-000000000001"],"prompt":"공식과 오차 비교 위주로 요점 정리해 줘"}
+```
+
+`notes`(자료 만들기)는 examiner처럼 `lecture_ids` 1–10개가 필수이고 `prompt`는 선택이다. 실행기 출력은 `{"title","markdown","source_refs"}`이며 `source_refs`의 인용은 강의 세그먼트에 그대로 있어야 한다(아니면 `runner_output_invalid`). 결과는 `07_Notes/{sample|live}/note-<UUIDv4>.md` 한 건(`kind: note`)이며 본문의 HTML과 외부 이미지는 저장 전에 제거한다.
+
 ```json
 {"skill":"wiki_curator","course":"01_Sample_Course","record_type":"sample","feedback_id":"fb-10000000-0000-4000-8000-000000000004"}
 ```
@@ -97,7 +104,7 @@
 
 ### 모델 선택
 
-`GET /api/models`는 고를 수 있는 모델과 작업 종류별 기본 모델을 돌려준다. 키 이름은 skill 이름(`examiner`, `grader`, `tutor`, `interviewer`)이며 설정에 없는 skill은 `defaults`에서 빠진다. 라우팅을 설정하지 않으면 `{"choices":[],"defaults":{}}`.
+`GET /api/models`는 고를 수 있는 모델과 작업 종류별 기본 모델을 돌려준다. 키 이름은 skill 이름(`examiner`, `grader`, `tutor`, `interviewer`, `notes`)이며 설정에 없는 skill은 `defaults`에서 빠진다. 라우팅을 설정하지 않으면 `{"choices":[],"defaults":{}}`.
 
 ```json
 {"choices":[{"id":"gpt-astra","label":"GPT Astra","provider":"openai-codex","model":"gpt-6.3-astra"},{"id":"gpt-sol","label":"GPT Sol","provider":"openai-codex","model":"gpt-6.2-sol"},{"id":"claude-sonnet","label":"Claude Sonnet","provider":"example-provider","model":"claude-sonnet-5-5"}],"defaults":{"examiner":{"choice":"gpt-astra","label":"GPT Astra","reasoning":"medium","fallback":null},"tutor":{"choice":"claude-sonnet","label":"Claude Sonnet","reasoning":"medium","fallback":"gpt-sol"}}}
@@ -126,7 +133,7 @@
 
 ## 파일과 위키
 
-다운로드 예: `/api/courses/01_Sample_Course/files/02_Exams/sample/exam-10000000-0000-4000-8000-000000000002.md?format=pdf`. `format=pdf`는 MD를 메모리에서 변환; PDF에 붙이면 원본 반환. 그 외 쿼리/포맷 불가. `01_Lectures`, `02_Exams`, `03_Submissions`, `04_Feedback` 아래 정해진 `sample|live`·UUIDv4 파일명과 `05_Wiki/{unknowns,misconceptions,recurring_mistakes}.md`만 허용하며 TXT/이미지·설정·전역 로그는 다운로드 라우트에서 제외한다. MD를 브라우저에서 렌더링하는 클라이언트는 비신뢰 콘텐츠로 처리한다.
+다운로드 예: `/api/courses/01_Sample_Course/files/02_Exams/sample/exam-10000000-0000-4000-8000-000000000002.md?format=pdf`. `format=pdf`는 MD를 메모리에서 변환; PDF에 붙이면 원본 반환. 그 외 쿼리/포맷 불가. `01_Lectures`, `02_Exams`, `03_Submissions`, `04_Feedback`, `07_Notes` 아래 정해진 `sample|live`·UUIDv4 파일명과 `05_Wiki/{unknowns,misconceptions,recurring_mistakes}.md`만 허용하며 TXT/이미지·설정·전역 로그는 다운로드 라우트에서 제외한다. MD를 브라우저에서 렌더링하는 클라이언트는 비신뢰 콘텐츠로 처리한다.
 
 ```json
 {"schema_version":1,"course":"01_Sample_Course","unknowns":[],"misconceptions":[{"issue_id":"pk-allows-null","title":"기본키는 NULL을 허용한다","record_type":"sample","origin":"phase1","status":"open","notes":"","feedback_ids":["fb-10000000-0000-4000-8000-000000000004"],"count":1,"distinct_submission_count":1,"is_recurring":false}],"recurring_mistakes":[]}

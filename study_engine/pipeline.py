@@ -19,6 +19,13 @@ def esc(s):
     return re.sub(r'([\\`*_{}\[\]()#!|~])', r'\\\1', safe)
 
 
+def safe_markdown(md):
+    """Model-written Markdown kept as Markdown. Obsidian renders raw HTML and remote images, so neither survives;
+    a level-1 heading becomes level 2 because the note's title is its only level-1 heading."""
+    md = re.sub(r'!\[([^\]\n]*)\]\([^)\n]*\)', r'\1', md).replace('<', '&lt;')
+    return re.sub(r'^# ', '## ', md.strip(), flags=re.M)
+
+
 def valid(cls, data, code='runner_output_invalid', status=422):
     try:
         obj = cls.model_validate(data)
@@ -422,6 +429,17 @@ class Pipeline:
                     path = paths[r['lecture_id']].removesuffix('.md')
                     body.append(f"- [[{course}/{path}|근거]] ({r['locator']}): {esc(r['quote'])}")
             kind, folder, status = 'exam', '02_Exams', None
+        elif skill == 'notes':
+            lectures, paths = self.lectures(course, record, req['lecture_ids'], deadline)
+            made = valid(m.NotesOut, ask(dict(lectures=lectures)))
+            segments = {l['id']: l['segments'] for l in lectures}
+            problems = [dict(at=f'source_refs.{j}', why='quote_not_in_lecture') for j, r in enumerate(made['source_refs']) if not referenced(r, segments.get(r['lecture_id'], ()))]
+            if problems:
+                raise Error('runner_output_invalid', details=dict(problems=problems[:10]), rejected=made)
+            meta.update(lecture_ids=req['lecture_ids'], title=made['title'], source_refs=made['source_refs'])
+            body = [f"# {label}{esc(made['title'])}", '', safe_markdown(made['markdown']), '', '## 근거']
+            body.extend(f"- [[{course}/{paths[r['lecture_id']].removesuffix('.md')}|강의]] ({r['locator']}): {esc(r['quote'])}" for r in made['source_refs'])
+            kind, folder, status = 'note', ROLES['note'], None
         else:
             ep, exam = self.stored(course, record, req['exam_id'], 'exam')
             sp, src = self.v.find(course, record, req['submission_id'], 'sub')

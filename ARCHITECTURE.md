@@ -16,6 +16,7 @@
 | `{course}/02_Exams/{record_type}/exam-{uuid}.md` | examiner의 출제 결과 |
 | `{course}/03_Submissions/{record_type}/sub-{uuid}.{ext}` | 업로드가 생성한 원본 답안 |
 | `{course}/04_Feedback/{record_type}/fb-{uuid}.md` | grader의 피드백 |
+| `{course}/07_Notes/{record_type}/note-{uuid}.md` | notes(자료 만들기)의 요점 정리 노트 |
 | `{course}/05_Wiki/unknowns.md` | 미이해·무응답 항목 |
 | `{course}/05_Wiki/misconceptions.md` | 틀린 개념·규칙 항목 |
 | `{course}/05_Wiki/recurring_mistakes.md` | 실수 후보 및 반복 실수 항목 |
@@ -89,7 +90,7 @@
 | `GET /api/courses/{course}/files/{path:path}` | `path`는 **과목 상대** 허용 파일 경로. `.md` 원본 200 `text/markdown; charset=utf-8`, `.pdf` 원본 200 `application/pdf`; `.md?format=pdf`에서만 PDF 변환. `.pdf?format=pdf`는 원본. 외 경로/포맷 조합은 거절. 전역 로그, 설정, TXT·이미지는 이 API에서 반환하지 않는다. |
 | `GET /api/courses/{course}/wiki` | 200 `{"schema_version":1,"course":"01_Sample_Course","unknowns":[],"misconceptions":[],"recurring_mistakes":[]}`. 각 배열의 행은 `WikiIssue` + `count: int`, `distinct_submission_count: int`, `is_recurring: boolean`(`kind`가 recurring_mistakes이며 고유 제출 ≥2일 때만 참). 위키와 동일 스냅샷, 동일 정렬. |
 
-Job JSON: `job_id`, `skill`, `course`, `record_type`, `status: queued | running | succeeded | failed | timed_out`, `created_at`, `started_at: string|null`, `finished_at: string|null`, `result: object|null`, `error: object|null`(공통 오류의 내부 객체). 성공할 때만 `result`가 있다. `result`는 `artifacts: Artifact[]`, `changed: boolean`, `grading_status: graded | manual_review_required | null`. `Artifact`는 `kind: exam | feedback | wiki | weakness_log`, `id: string|null`, `scope: course | vault`, `path: string`(scope 기준 상대), `media_type: text/markdown`, `download_url: string|null`(전역 로그는 null). curator의 `artifacts`는 위키 세 파일과 로그, 반복 큐레이션 시 `changed: false`; exam/feedback 성공은 생성 MD 한 건 및 `changed: true`. tutor는 `answer: string`(검증된 일반 텍스트), 빈 artifacts와 `changed: false`를 반환한다. 하나의 예:
+Job JSON: `job_id`, `skill`, `course`, `record_type`, `status: queued | running | succeeded | failed | timed_out`, `created_at`, `started_at: string|null`, `finished_at: string|null`, `result: object|null`, `error: object|null`(공통 오류의 내부 객체). 성공할 때만 `result`가 있다. `result`는 `artifacts: Artifact[]`, `changed: boolean`, `grading_status: graded | manual_review_required | null`. `Artifact`는 `kind: exam | feedback | wiki | weakness_log | note`, `id: string|null`, `scope: course | vault`, `path: string`(scope 기준 상대), `media_type: text/markdown`, `download_url: string|null`(전역 로그는 null). curator의 `artifacts`는 위키 세 파일과 로그, 반복 큐레이션 시 `changed: false`; exam/feedback 성공은 생성 MD 한 건 및 `changed: true`. tutor는 `answer: string`(검증된 일반 텍스트), 빈 artifacts와 `changed: false`를 반환한다. 하나의 예:
 
 ```json
 {"skill":"grader","course":"01_Sample_Course","record_type":"sample","exam_id":"exam-10000000-0000-4000-8000-000000000002","submission_id":"sub-10000000-0000-4000-8000-000000000003"}

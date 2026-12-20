@@ -19,7 +19,7 @@ RECORDS = ('sample', 'live')
 COURSE = r'[A-Za-z0-9][A-Za-z0-9_-]{0,47}'
 UUID = r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
 MEDIA = dict(pdf='application/pdf', jpg='image/jpeg', png='image/png', txt='text/plain', md='text/markdown')
-ROLES = dict(lec='01_Lectures', exam='02_Exams', sub='03_Submissions', fb='04_Feedback')
+ROLES = dict(lec='01_Lectures', exam='02_Exams', sub='03_Submissions', fb='04_Feedback', note='07_Notes')
 MAX = 20 * 1024**2
 REGISTRY = '00_System/courses.yml'
 GUIDE_FILE = 'exam_guide.md'
@@ -34,9 +34,9 @@ class Course(NamedTuple):
 
 
 # Skills that call a model. A route keyed by any other name is a config error.
-MODEL_SKILLS = ('examiner', 'grader', 'tutor', 'interviewer')
+MODEL_SKILLS = ('examiner', 'grader', 'tutor', 'interviewer', 'notes')
 REASONING = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
-# hermes_runner exits with this when the provider reports exhausted credit or quota.
+# hermes_runner exits with this when the provider reports exhausted credit, quota or a rate limit (HTTP 402/429).
 MODEL_UNAVAILABLE_EXIT = 3
 CHOICE_ID = r'[a-z0-9][a-z0-9_-]{0,31}'
 # Provider and model names become argv values, so none may start with '-'.
@@ -281,7 +281,7 @@ class Vault:
                 os.close(fd)
                 fd = nxt
             for part in parts[:-1]:
-                if create and (part == 'assets' or part in RECORDS or (part == '06_Interviews' and parts[1:3] in (['06_Interviews', 'sample'], ['06_Interviews', 'live']))) and part not in os.listdir(fd):
+                if create and (part == 'assets' or part in RECORDS or (part in ('06_Interviews', ROLES['note']) and parts[1:3] in ([part, 'sample'], [part, 'live']))) and part not in os.listdir(fd):
                     try:
                         os.mkdir(part, dir_fd=fd)
                     except FileExistsError:

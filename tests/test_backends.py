@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from study_engine import backends, cli_runner, inference_runner, user_config
+from study_engine import backends, cli_runner, fixture_runner, inference_runner, user_config
 from study_engine.core import Error, Settings
 from test_api import COURSE, LECTURE, complete
 from test_model_routing import finish
@@ -139,14 +139,16 @@ def test_openai_request_shape(monkeypatch):
 
 @contextmanager
 def gateway(status=200, answer='{"answer":"gateway answer"}'):
+    """An OpenAI-compatible endpoint. answer=None replies with the fixture runner's output for the skill asked."""
     seen = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             seen.append(dict(path=self.path, auth=self.headers.get('Authorization'), body=body))
-            skill = json.loads(body['messages'][1]['content'])['skill']
-            content = '{"ok":true}' if skill == 'connection_test' else answer
+            req = json.loads(body['messages'][1]['content'])
+            skill = req['skill']
+            content = '{"ok":true}' if skill == 'connection_test' else answer if answer is not None else json.dumps(fixture_runner.run(req)['output'], ensure_ascii=False)
             reply = dict(choices=[dict(finish_reason='stop', message=dict(content=content))]) if status == 200 else dict(error=dict(message=f'Incorrect API key provided: {KEY}'))
             data = json.dumps(reply).encode()
             self.send_response(status)
@@ -261,6 +263,23 @@ def test_cli_backend_answers_jobs_without_secrets(tmp_path, monkeypatch, name):
     assert call['home'] == os.path.expanduser('~')
     # The macOS keychain login is looked up by user name; without these Claude Code reports 'Not logged in'.
     assert {'USER', 'LOGNAME'} <= set(call['env'])
+
+
+def test_direct_backend_makes_notes(tmp_path):
+    with gateway(answer=None) as (base, seen), app(tmp_path) as c:
+        use_gateway(c, base)
+        note = complete(c, 'notes', lecture_ids=[LECTURE], prompt='요점 정리')['artifacts'][0]
+        assert note['kind'] == 'note' and note['path'].startswith('07_Notes/sample/')
+    assert seen[-1]['body']['messages'][0]['content'] == inference_runner.SYSTEM['notes']
+
+
+@pytest.mark.parametrize('name', ['claude', 'codex'])
+def test_cli_backend_makes_notes(tmp_path, monkeypatch, name):
+    fake_cli(tmp_path, monkeypatch, name)
+    with app(tmp_path) as c:
+        assert c.put('/api/settings', json=dict(llm=dict(backend=f'{name}_cli'))).status_code == 200
+        note = complete(c, 'notes', lecture_ids=[LECTURE])['artifacts'][0]
+    assert note['kind'] == 'note'
 
 
 @pytest.mark.parametrize('mode', ['broke', 'limited'])

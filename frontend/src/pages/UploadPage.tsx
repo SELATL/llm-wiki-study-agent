@@ -10,28 +10,30 @@ import { toErrorInfo, type ErrorInfo } from '../lib/errors';
 import { useResource } from '../lib/useResource';
 
 /** Each mode is named after the skill it runs, which also keys its default model in GET /api/models. */
-type Mode = 'examiner' | 'grader' | 'tutor' | 'interviewer';
+type Mode = 'tutor' | 'interviewer' | 'examiner' | 'grader' | 'notes';
 
-const MODES: Record<Mode, { label: string; blurb: string; placeholder: string }> = {
+/** In menu order. A mode without a blurb shows its label alone. */
+const MODES: Record<Mode, { label: string; blurb?: string; placeholder: string }> = {
+  tutor: {
+    label: 'Standard mode',
+    placeholder: '선택한 자료를 바탕으로 질문해 보세요',
+  },
+  interviewer: {
+    label: '약점 분석',
+    blurb: 'AI가 나를 이해하고 약점을 찾아줘요',
+    placeholder: '범위를 적거나 바로 시작해 보세요',
+  },
   examiner: {
     label: '시험 출제',
-    blurb: '선택한 강의 자료로 시험지를 만들어요',
     placeholder: '추가 요청이 있으면 입력하거나, 바로 ↑ 버튼을 눌러 출제하세요',
   },
   grader: {
-    label: '답안 채점',
-    blurb: '제출 답안을 시험지 기준으로 채점해요',
+    label: '채점',
     placeholder: '채점 시 참고할 요청이 있으면 입력하세요 (선택)',
   },
-  interviewer: {
-    label: 'Interview',
-    blurb: '자료를 함께 읽고 한 문제씩 이해를 확인해요',
-    placeholder: '범위를 적거나 바로 시작해 보세요',
-  },
-  tutor: {
-    label: '튜터 질문',
-    blurb: '선택한 자료를 근거로 질문에 답해요',
-    placeholder: '선택한 자료를 바탕으로 질문해 보세요',
+  notes: {
+    label: '자료 만들기',
+    placeholder: '어떤 내용을 정리할지 적어 주세요 (예: 3주차 수치미분 공식이랑 오차 비교 위주로 요점 정리해 줘)',
   },
 };
 const MODE_KEYS = Object.keys(MODES) as Mode[];
@@ -68,7 +70,7 @@ export function UploadPage({ course, intent, rememberedNames, tracked, onTrack, 
   const picker = useRef<HTMLInputElement>(null);
   const pickFor = useRef<{ kind: UploadKind; forGrading: boolean }>({ kind: 'lecture', forGrading: false });
 
-  const [mode, setMode] = useState<Mode>('examiner');
+  const [mode, setMode] = useState<Mode>('tutor');
   const [text, setText] = useState('');
   const [examId, setExamId] = useState<string | null>(null);
   const [submissionId, setSubmissionId] = useState<string | null>(null);
@@ -210,6 +212,14 @@ export function UploadPage({ course, intent, rememberedNames, tracked, onTrack, 
       return {
         req: { skill: 'examiner', course, lecture_ids: checkedLectures.map((u) => u.id), ...extra },
         note: `강의 ${n}개로 출제`,
+      };
+    }
+    if (mode === 'notes') {
+      const n = checkedLectures.length;
+      if (n < 1 || n > MAX_SOURCES) return { req: null, note: `오른쪽 자료에서 강의를 1–${MAX_SOURCES}개 선택하세요` };
+      return {
+        req: { skill: 'notes', course, lecture_ids: checkedLectures.map((u) => u.id), ...extra },
+        note: `강의 ${n}개로 요점 정리`,
       };
     }
     if (mode === 'grader') {
@@ -410,7 +420,7 @@ function Welcome({ onMode }: { onMode: (m: Mode) => void }) {
     <div className="pt-[8vh] text-center">
       <h1 className="text-3xl font-semibold tracking-tight text-slate-900">무엇을 함께 공부할까요?</h1>
       <p className="mt-3 text-sm text-slate-500">오른쪽에서 자료를 올리고 고른 뒤, 아래 입력창에서 작업을 요청하세요.</p>
-      <div className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="mt-8 grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
         {MODE_KEYS.map((k) => (
           <button
             key={k}
@@ -419,7 +429,7 @@ function Welcome({ onMode }: { onMode: (m: Mode) => void }) {
             className="rounded-2xl bg-[#f0f4f9] px-4 py-4 text-left transition hover:bg-[#e3eaf5]"
           >
             <div className="text-sm font-semibold text-slate-900">{MODES[k].label}</div>
-            <div className="mt-1 text-xs leading-5 text-slate-500">{MODES[k].blurb}</div>
+            {MODES[k].blurb ? <div className="mt-1 text-xs leading-5 text-slate-500">{MODES[k].blurb}</div> : null}
           </button>
         ))}
       </div>
@@ -609,7 +619,7 @@ function ModeMenu({ mode, onChange }: { mode: Mode; onChange: (m: Mode) => void 
             >
               <span className="min-w-0 flex-1">
                 <span className="block text-sm font-medium text-slate-900">{MODES[k].label}</span>
-                <span className="block text-xs text-slate-500">{MODES[k].blurb}</span>
+                {MODES[k].blurb ? <span className="block text-xs text-slate-500">{MODES[k].blurb}</span> : null}
               </span>
               <span aria-hidden className={`mt-0.5 text-sm text-blue-600 ${k === mode ? '' : 'invisible'}`}>
                 ✓

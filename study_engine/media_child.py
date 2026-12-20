@@ -101,8 +101,7 @@ class GlyphMissing(Exception):
     pass
 
 
-def exam_data(text):
-    """The exam in a file's YAML frontmatter, or None when the file is not a well-formed exam."""
+def frontmatter(text):
     if not text.startswith('---\n') or '\n---\n' not in text:
         return None
     import yaml
@@ -110,6 +109,19 @@ def exam_data(text):
         meta = yaml.safe_load(text[4:text.index('\n---\n')])
     except yaml.YAMLError:
         return None
+    return meta if isinstance(meta, dict) else None
+
+
+def notes_data(text):
+    """A study note's frontmatter (title, created_at, source_refs), or None when the file is not one."""
+    meta = frontmatter(text)
+    ok = meta and str(meta.get('id', '')).startswith('note-') and isinstance(meta.get('title'), str) and isinstance(meta.get('source_refs', []), list)
+    return meta if ok else None
+
+
+def exam_data(text):
+    """The exam in a file's YAML frontmatter, or None when the file is not a well-formed exam."""
+    meta = frontmatter(text)
     ok = (isinstance(meta, dict) and str(meta.get('id', '')).startswith('exam-') and isinstance(meta.get('questions'), list) and meta['questions']
           and all(isinstance(q, dict) and isinstance(q.get('id'), str) and isinstance(q.get('prompt'), str) and isinstance(q.get('criteria'), list)
                   and all(isinstance(c, dict) and isinstance(c.get('points'), int) and isinstance(c.get('answer'), str) for c in q['criteria'])
@@ -142,6 +154,7 @@ def render(data, path, images=None, header=None):
                                     SimpleDocTemplate, Spacer, Table, TableStyle)
     text = data.decode('utf-8')
     exam = exam_data(text)
+    notes = None if exam else notes_data(text)
     if text.startswith('---\n') and '\n---\n' in text:
         text = text.split('\n---\n', 1)[1]
     text = re.sub(r'\[\[([^\]\n]+)\]\]', lambda m: m[1].split('|')[-1], text)
@@ -191,6 +204,8 @@ def render(data, path, images=None, header=None):
     def style(size=10.5, leading=None, color='#1F2933', **kw):
         return ParagraphStyle('s', fontName='Korean', fontSize=size, leading=leading or size * 1.65, textColor=colors.HexColor(color), wordWrap='CJK', **kw)
 
+    # The text column: A4 less 22 mm margins less the frame's 6 pt padding on each side.
+    WIDTH = 166 * mm - 12
     BODY = style(spaceAfter=7)
     SMALL = style(8.5, color=MUTED, spaceAfter=2)
 
@@ -255,26 +270,49 @@ def render(data, path, images=None, header=None):
         return draw
 
 
+    def local_date(stamp):
+        try:
+            when = datetime.strptime(str(stamp), '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc).astimezone()
+        except ValueError:
+            return ''
+        return f'{when.year}년 {when.month}월 {when.day}일'
+
     def round_label():
         n = (header or {}).get('round')
         return f'{n}회차 시험지' if n else ('샘플 시험지' if exam.get('record_type') == 'sample' else '시험지')
 
-    def markdown_story():
+    def markdown_story(source=None, themed=False):
+        """Generic Markdown layout. themed (study notes) adds green section headings with a rule between sections,
+        an accented table header, and > blockquotes as tinted callout boxes."""
         H = {1: style(18, 26, spaceBefore=4, spaceAfter=10), 2: style(14, 21, spaceBefore=10, spaceAfter=6), 3: style(12, 18, spaceBefore=8, spaceAfter=4)}
-        story, table = [], []
+        if themed:
+            H[2] = style(14, 21, color=ACCENT, spaceBefore=2, spaceAfter=5)
+            H[3] = style(12, 18, color='#0F1F17', spaceBefore=6, spaceAfter=4)
+        story, table, quote = [], [], []
 
         def flush():
             if table:
                 cols = len(table[0])
                 if cols <= 12 and all(len(row) == cols for row in table):
-                    story.append(LongTable([[para(unmark(c), style(9.5)) for c in row] for row in table], colWidths=[166 * mm / cols] * cols, repeatRows=1, splitInRow=1,
-                                           style=TableStyle([('GRID', (0, 0), (-1, -1), .4, colors.HexColor(RULE)), ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor(TINT)), ('VALIGN', (0, 0), (-1, -1), 'TOP')])))
+                    head = style(9.5, color=ACCENT) if themed else style(9.5)
+                    rows = [[para(unmark(c), head if i == 0 else style(9.5)) for c in row] for i, row in enumerate(table)]
+                    look = [('GRID', (0, 0), (-1, -1), .4, colors.HexColor(RULE)), ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor(TINT)), ('VALIGN', (0, 0), (-1, -1), 'TOP')]
+                    if themed:
+                        look += [('LINEBELOW', (0, 0), (-1, 0), 1, colors.HexColor(ACCENT)), ('TOPPADDING', (0, 0), (-1, -1), 4), ('BOTTOMPADDING', (0, 0), (-1, -1), 4)]
+                    story.append(LongTable(rows, colWidths=[WIDTH / cols] * cols, repeatRows=1, splitInRow=1, style=TableStyle(look)))
                     story.append(Spacer(1, 4 * mm))
                 else:
                     story.extend(para(unmark(' | '.join(row))) for row in table)
                 table.clear()
+            if quote:
+                story.append(Table([[para(unmark('\n'.join(quote)), style(10.5, color="#0F1F17"))]], colWidths=[WIDTH],
+                                   style=TableStyle([('BACKGROUND', (0, 0), (-1, -1), colors.HexColor(TINT)), ('LINEBEFORE', (0, 0), (0, -1), 3, colors.HexColor(ACCENT)),
+                                                     ('LEFTPADDING', (0, 0), (-1, -1), 4 * mm), ('RIGHTPADDING', (0, 0), (-1, -1), 4 * mm),
+                                                     ('TOPPADDING', (0, 0), (-1, -1), 3 * mm), ('BOTTOMPADDING', (0, 0), (-1, -1), 3 * mm)])))
+                story.append(Spacer(1, 4 * mm))
+                quote.clear()
 
-        for line in text.splitlines():
+        for line in (text if source is None else source).splitlines():
             image = FIGURE.fullmatch(line.strip())
             if image and image[2] in (images or {}):
                 flush()
@@ -285,13 +323,23 @@ def render(data, path, images=None, header=None):
                 if not all(re.fullmatch(r':?-+:?', c) for c in row):
                     table.append(row)
                 continue
+            if themed and (q := re.match(r'^\s*>\s?(.*)', line)):
+                if table:
+                    flush()
+                quote.append(q[1])
+                continue
             flush()
             if not line.strip():
                 continue
             heading = re.match(r'^(#{1,6})\s+(.*)', line)
             item = re.match(r'^\s*[-*]\s+(.*)', line)
+            numbered = re.match(r'^\s*(\d{1,2})[.)]\s+(.*)', line)
             if heading:
+                if themed and len(heading[1]) == 2 and story:
+                    story.append(HRFlowable(width='100%', thickness=.6, color=colors.HexColor(RULE), spaceBefore=3 * mm, spaceAfter=4 * mm))
                 story.append(para(unmark(heading[2]), H.get(len(heading[1]), H[3])))
+            elif numbered and themed:
+                story.append(Paragraph(f'{numbered[1]}.&nbsp;&nbsp;' + ink(unmark(numbered[2])), style(leftIndent=6 * mm, firstLineIndent=-4.5 * mm, spaceAfter=4)))
             elif item:
                 story.append(Paragraph('•&nbsp;&nbsp;' + ink(unmark(item[1])), style(leftIndent=5 * mm, firstLineIndent=-3.5 * mm, spaceAfter=4)))
             else:
@@ -310,11 +358,7 @@ def render(data, path, images=None, header=None):
             elif current is None and line.strip() and not line.startswith('#'):
                 notes.append(unmark(line.strip()))
         total = sum(c['points'] for q in questions for c in q['criteria'])
-        try:
-            when = datetime.strptime(str(exam.get('created_at')), '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc).astimezone()
-            date = f'{when.year}년 {when.month}월 {when.day}일'
-        except ValueError:
-            date = ''
+        date = local_date(exam.get('created_at'))
         course = (header or {}).get('course') or str(exam.get('course', ''))
         story = [
             HRFlowable(width='100%', thickness=3, color=colors.HexColor(ACCENT), spaceAfter=7 * mm),
@@ -364,12 +408,31 @@ def render(data, path, images=None, header=None):
             story.append(KeepTogether(block))
         return story
 
+    def notes_story():
+        # The title, date and sources come from the frontmatter; the body's own title line and 근거 list are not repeated.
+        body = re.sub(r'\A\s*#\s[^\n]*\n', '', text)
+        body = body.split('\n## 근거', 1)[0]
+        refs = [r for r in notes.get('source_refs') or [] if isinstance(r, dict)]
+        course = (header or {}).get('course') or str(notes.get('course', ''))
+        story = [
+            HRFlowable(width='100%', thickness=3, color=colors.HexColor(ACCENT), spaceAfter=7 * mm),
+            para(course, style(11, color=ACCENT, spaceAfter=1.5 * mm)),
+            para(notes['title'], style(20, 28, color='#0F1F17', spaceAfter=1.5 * mm)),
+            para(' · '.join(x for x in ('학습 자료', local_date(notes.get('created_at')), f'근거 {len(refs)}곳' if refs else '') if x), style(10, color=MUTED)),
+            HRFlowable(width='100%', thickness=.6, color=colors.HexColor(RULE), spaceBefore=5 * mm, spaceAfter=6 * mm),
+        ]
+        story += markdown_story(body, themed=True)
+        if refs:
+            story += [HRFlowable(width='100%', thickness=.6, color=colors.HexColor(RULE), spaceBefore=4 * mm, spaceAfter=3 * mm), para('근거', style(9.5, color=MUTED, spaceAfter=2))]
+            story += [para(f"{r.get('locator', '')} — “{r.get('quote', '')}”", SMALL) for r in refs]
+        return story
+
     try:
-        story = exam_story() if exam else markdown_story()
+        story = exam_story() if exam else notes_story() if notes else markdown_story()
     except GlyphMissing:
         return {'error': 'pdf_glyph_unsupported'}
     out = io.BytesIO()
-    label = ' · '.join(x for x in ((header or {}).get('course'), round_label()) if x) if exam else ''
+    label = ' · '.join(x for x in ((header or {}).get('course'), round_label() if exam else '학습 자료') if x) if exam or notes else ''
     doc = SimpleDocTemplate(out, pagesize=A4, leftMargin=22 * mm, rightMargin=22 * mm, topMargin=22 * mm, bottomMargin=24 * mm)
     doc.build(story or [para(' ')], onFirstPage=footer(label), onLaterPages=footer(label))
     return out.getvalue()

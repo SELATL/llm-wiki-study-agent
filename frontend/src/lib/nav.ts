@@ -2,7 +2,7 @@ export type Section = 'wiki' | 'upload' | 'exam';
 
 export const SECTIONS: { key: Section; label: string }[] = [
   { key: 'wiki', label: '약점 위키' },
-  { key: 'upload', label: '자료 업로드' },
+  { key: 'upload', label: '학습' },
   { key: 'exam', label: '시험지 & 분석' },
 ];
 

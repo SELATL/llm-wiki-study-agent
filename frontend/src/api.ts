@@ -6,7 +6,7 @@ export const API_BASE = (import.meta.env.VITE_API_BASE_URL || window.location.or
 export type RecordType = 'sample' | 'live';
 /** The dashboard only reads and writes live records; every request sends this. */
 export const RECORD_TYPE = 'live' satisfies RecordType;
-export type Skill = 'examiner' | 'grader' | 'wiki_curator' | 'tutor';
+export type Skill = 'examiner' | 'grader' | 'wiki_curator' | 'tutor' | 'notes';
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'timed_out';
 export const TERMINAL_STATUSES: JobStatus[] = ['succeeded', 'failed', 'timed_out'];
 
@@ -54,7 +54,7 @@ export interface Source {
 }
 
 export interface Artifact {
-  kind: 'exam' | 'feedback' | 'wiki' | 'weakness_log';
+  kind: 'exam' | 'feedback' | 'wiki' | 'weakness_log' | 'note';
   id: string | null;
   scope: 'course' | 'vault';
   path: string;
@@ -63,7 +63,7 @@ export interface Artifact {
 }
 
 /** Skills whose model the server routes; GET /api/models keys its defaults by these names. */
-export type ModelSkill = 'examiner' | 'grader' | 'tutor' | 'interviewer';
+export type ModelSkill = 'examiner' | 'grader' | 'tutor' | 'interviewer' | 'notes';
 
 export interface ModelChoice {
   id: string;
@@ -178,6 +178,13 @@ export type JobRequest =
       course: string;
       exam_id: string;
       submission_id: string;
+      prompt?: string;
+      model?: string;
+    }
+  | {
+      skill: 'notes';
+      course: string;
+      lecture_ids: string[];
       prompt?: string;
       model?: string;
     }

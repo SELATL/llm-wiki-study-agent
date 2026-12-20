@@ -1,8 +1,8 @@
-import { ChatMessage } from './Markdown';
+import { ChatMessage, Markdown } from './Markdown';
 import { useMemo, useState } from 'react';
-import type { Job, Skill } from '../api';
+import { downloadPdf, type Job, type Skill } from '../api';
 import { formatDateTime, formatTime, roundLabel, type Round, type Tracked } from '../lib/derive';
-import { jobErrorInfo } from '../lib/errors';
+import { jobErrorInfo, toErrorInfo, type ErrorInfo } from '../lib/errors';
 import { parseExam, parseFeedback } from '../lib/feedback';
 import { useText } from '../lib/useResource';
 import { GradeReport } from './GradeReport';
@@ -10,8 +10,9 @@ import { ErrorNotice, GradingBadge, Spinner } from './ui';
 
 const SKILLS: Record<Skill, { label: string; working: string; icon: string }> = {
   examiner: { label: '시험 출제', working: '시험지를 출제하는 중…', icon: '📝' },
-  grader: { label: '답안 채점', working: '답안을 채점하는 중…', icon: '✅' },
-  tutor: { label: '튜터 질문', working: '답변을 작성하는 중…', icon: '💬' },
+  grader: { label: '채점', working: '답안을 채점하는 중…', icon: '✅' },
+  tutor: { label: 'Standard mode', working: '답변을 작성하는 중…', icon: '💬' },
+  notes: { label: '자료 만들기', working: '요점 정리 노트를 만드는 중…', icon: '🗒️' },
   wiki_curator: { label: '위키 갱신', working: '위키를 갱신하는 중…', icon: '📚' },
 };
 
@@ -144,6 +145,11 @@ function Result({
     );
   }
 
+  if (job.skill === 'notes') {
+    const note = artifacts.find((a) => a.kind === 'note');
+    if (note?.download_url) return <NotesResult url={note.download_url} course={job.course} />;
+  }
+
   if (job.skill === 'tutor' && job.result?.answer) {
     // Only validated course asset URLs can become inline images.
     return <ChatMessage source={job.result.answer} />;
@@ -183,6 +189,50 @@ function GradeBody({ feedbackUrl, examUrl }: { feedbackUrl: string; examUrl: str
         <ErrorNotice info={{ status: null, code: 'feedback_unreadable', message: '피드백 문서를 해석할 수 없습니다.' }} />
       ) : null}
       {feedback ? <GradeReport feedback={feedback} exam={exam} /> : null}
+    </div>
+  );
+}
+
+/** The saved study note, shown inline, with a PDF export of the same file. */
+function NotesResult({ url, course }: { url: string; course: string }) {
+  const doc = useText(url);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ErrorInfo | null>(null);
+  const title = doc.data?.match(/^title: ['"]?(.+?)['"]?$/m)?.[1] ?? '학습 자료';
+
+  async function exportPdf() {
+    setBusy(true);
+    setError(null);
+    try {
+      await downloadPdf(url, `${title.replace(/[\\/:*?"<>|]/g, ' ').trim()}.pdf`);
+    } catch (e) {
+      setError(toErrorInfo(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-slate-700">
+          <span className="font-semibold text-slate-900">{title}</span> 정리를 볼트에 저장했어요.
+        </p>
+        <button
+          type="button"
+          onClick={() => void exportPdf()}
+          disabled={busy}
+          className="rounded-full bg-[#d3e3fd] px-4 py-1.5 text-xs font-medium text-slate-900 transition hover:bg-[#c2d7fb] disabled:opacity-50"
+        >
+          {busy ? 'PDF 만드는 중…' : 'PDF 내보내기'}
+        </button>
+      </div>
+      {error ? <ErrorNotice info={error} className="mt-2" /> : null}
+      <div className="mt-3 max-h-[32rem] overflow-y-auto rounded-xl border border-slate-200 px-4 py-3">
+        {doc.loading ? <Spinner /> : null}
+        {doc.error ? <ErrorNotice info={doc.error} /> : null}
+        {doc.data !== null ? <Markdown source={doc.data} course={course} /> : null}
+      </div>
     </div>
   );
 }

@@ -19,7 +19,7 @@ from .core import COURSE, GUIDE_MAX, MEDIA, MAX, MODEL_SKILLS, RECORDS, ROLES, U
 from .pipeline import Pipeline
 from .worker import Worker
 
-SKILLS = {'examiner': ('lecture_ids',), 'grader': ('exam_id', 'submission_id'), 'wiki_curator': ('feedback_id',), 'tutor': ()}
+SKILLS = {'examiner': ('lecture_ids',), 'notes': ('lecture_ids',), 'grader': ('exam_id', 'submission_id'), 'wiki_curator': ('feedback_id',), 'tutor': ()}
 
 
 class BodyLimit:
@@ -107,10 +107,10 @@ def request_job(data, choices):
     resolved = {}
     for p in paths:
         prefix, record, asset, ext = course_path(p)
-        allowed = {'examiner': ('lec',), 'grader': ('exam', 'sub'), 'tutor': ('lec', 'exam', 'sub', 'fb')}[skill]
+        allowed = {'examiner': ('lec',), 'notes': ('lec',), 'grader': ('exam', 'sub'), 'tutor': ('lec', 'exam', 'sub', 'fb')}[skill]
         require(prefix in allowed and (record is None or record == req['record_type']), 'invalid_path', 400)
         resolved.setdefault(prefix, []).append(asset)
-    if skill == 'examiner':
+    if skill in ('examiner', 'notes'):
         ids = data.get('lecture_ids', resolved.get('lec'))
         require(isinstance(ids, list) and 1 <= len(ids) <= 10 and all(match(rf'lec-{UUID}', i) for i in ids) and len(set(ids)) == len(ids))
         require(not paths or resolved['lec'] == ids)
@@ -507,6 +507,8 @@ def create_app(settings=None):
                 live = [e['id'] for e in pipeline.exams(course)['exams'] if e['record_type'] == 'live']
                 stem = path.rsplit('/', 1)[-1].removesuffix('.md')
                 header = dict(course=vault.registry()[course].title, round=live.index(stem) + 1 if stem in live else None)
+            elif ext == 'md' and q and path.startswith(f"{ROLES['note']}/"):
+                header = dict(course=vault.registry()[course].title)
         if ext == 'md' and q:
             from .visualization import pdf_payload
             data = pdf_payload(vault, course, data, header)
