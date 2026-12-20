@@ -21,7 +21,7 @@ import pymupdf
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from konkuk_engine.core import Settings, Vault  # noqa: E402
+from study_engine.core import Settings, Vault  # noqa: E402
 
 FOLDERS = ('01_Lectures', '03_Submissions')
 NAME = re.compile(r'(lec|sub)-[0-9a-f-]{36}\.pdf')

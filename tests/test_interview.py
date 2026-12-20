@@ -6,8 +6,8 @@ import pytest
 
 from test_api import client, BASE, LECTURE, COURSE, SUB
 from test_model_routing import CHOICES, ROUTES
-from konkuk_engine import runner, fixture_runner
-from konkuk_engine.core import parse_models
+from study_engine import runner, fixture_runner
+from study_engine.core import parse_models
 
 URL = BASE + '/interviews'
 START = dict(lecture_ids=[LECTURE], record_type='sample')

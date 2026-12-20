@@ -22,6 +22,9 @@
 | GET | `/api/courses/{course}/sources` | 200 | `{"sources":[...]}` (아래 자료 목록, 오래된 순) |
 | GET | `/api/settings` | 200 | `Settings` (아래 설정과 온보딩. 볼트가 준비되지 않아도 동작) |
 | PUT | `/api/settings` | 200 | `Settings` |
+| POST | `/api/settings/avatar` | 200 | `{avatar_url, has_custom_avatar}` |
+| GET | `/api/settings/avatar` | 200 | 이미지 바이트. 업로드한 사진이 없으면 404 |
+| DELETE | `/api/settings/avatar` | 200 | 기본 사진으로 복원한 `{avatar_url, has_custom_avatar}` |
 | POST | `/api/settings/test-llm` | 200 | `{"ok":true,"backend":"direct","latency_ms":812}` 또는 `{"ok":false,...}` |
 | POST | `/api/settings/vault/validate` | 200 | `VaultCheck` |
 | POST | `/api/settings/vault/init` | 200 | `{"path","created","existing","validate"}` |
@@ -168,7 +171,7 @@
 |---|---|---|
 | LLM 백엔드 `llm.backend` | `direct`·`claude_cli`·`codex_cli`·`hermes` | `RUNNER_MODE=fixture` → fixture, `live` → `HERMES_CMD` 그대로 |
 | 볼트 `vault_path` | 절대 경로, 쓰기 가능, `00_System/courses.yml`이 있을 때만 `VAULT_PATH` 대신 사용 | `VAULT_PATH` |
-| 브랜딩 | `app_name`, `workspace_name` | `APP_NAME`, `DASHBOARD_NAME` 또는 `UNIVERSITY_NAME` |
+| 프로필 이름 설정 | `app_name`, `workspace_name` | `APP_NAME`, `DASHBOARD_NAME` 또는 `UNIVERSITY_NAME` |
 
 `hermes`는 `.env`의 `HERMES_CMD`와 모델 라우팅을 그대로 쓴다. 모델 라우팅(`MODEL_CHOICES`/`TASK_MODELS`)과 작업별 `model` 선택은 hermes 경로(과 fixture)에서만 적용된다. `direct`·`claude_cli`·`codex_cli`에서는 `GET /api/models`가 `{"choices":[],"defaults":{}}`이고 작업에 `model`을 보내면 400 `unknown_model`이다. LLM 설정은 작업마다 새로 읽으므로 저장 즉시 다음 호출부터 적용된다.
 
@@ -187,6 +190,7 @@ CLI 백엔드는 각 CLI의 자체 로그인(`HOME`)으로 인증하며 이 앱�
 
 ```json
 {"needs_setup":true,"config_error":false,
+ "avatar_url":"/avatar.svg","has_custom_avatar":false,
  "sources":{"llm":"env","vault":"env","branding":"env"},
  "branding":{"app_name":"Study Agent OS","workspace_name":null},
  "llm":{"backend":"fixture",
@@ -200,6 +204,16 @@ CLI 백엔드는 각 CLI의 자체 로그인(`HOME`)으로 인증하며 이 앱�
 - `llm.backend`는 실제로 쓰이는 백엔드다(파일에 없고 `RUNNER_MODE=live`이면 `hermes`). `needs_setup`은 볼트가 준비되지 않았거나 백엔드가 fixture일 때 `true`.
 - `detected.claude`·`codex`는 서버 `PATH`와 `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`에서 실행 파일을 찾았는지, `hermes`는 `HERMES_CMD`의 첫 항목이 실행 가능한 절대 경로인지다.
 - `vault.ready`는 현재 볼트의 `00_System/courses.yml`을 읽을 수 있는지다.
+
+- 기존 저장 키 `branding.app_name`은 워크스페이스 이름, `branding.workspace_name`은 선택 사항인 프로필 이름으로 표시한다.
+
+### `/api/settings/avatar`
+
+`POST`는 `multipart/form-data`의 `file` 하나를 받는다. PNG, JPEG, WebP만 허용하며 MIME이 실제 이미지와 일치해야 한다. 손상된 파일, SVG, 2,500만 화소 초과는 400, 파일 2 MiB 또는 전체 요청 2 MiB + 64 KiB 초과는 413이다. 검증 실패 시 현재 사진을 유지한다.
+
+사진은 첫 프레임을 방향 보정하고 메타데이터를 제거해 최대 512 × 512 크기로 저장한다. 파일명은 서버가 형식에 따라 `.runtime/avatar.png`, `avatar.jpg`, `avatar.webp` 중 하나로 지정한다. 사진 변경은 설정 초안이나 볼트에 쓰지 않는다.
+
+업로드하면 `avatar_url`은 `/api/settings/avatar?v=<수정 시각(ns)>`이고 `has_custom_avatar`는 `true`다. `DELETE`는 여러 번 요청해도 되며 `AVATAR_URL` 또는 `/avatar.svg`와 `false`를 반환한다.
 
 ### `PUT /api/settings`
 

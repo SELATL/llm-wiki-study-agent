@@ -4,6 +4,8 @@ import { ArchivedCourses, CourseTree } from './CourseManager';
 
 export function Sidebar({
   name,
+  avatar,
+  profileName,
   active,
   archived,
   at,
@@ -12,6 +14,8 @@ export function Sidebar({
   onSetArchived,
 }: {
   name: string;
+  avatar: string;
+  profileName?: string | null;
   active: Course[];
   archived: Course[];
   at: Place;
@@ -22,10 +26,10 @@ export function Sidebar({
   return (
     <aside className="flex w-64 shrink-0 flex-col overflow-y-auto bg-[#f0f4f9] px-3 py-5">
       <div className="flex items-center gap-3 px-3 pb-6">
-        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-lg shadow-sm">🎓</div>
-        <div>
-          <div className="font-semibold leading-tight text-slate-900">{name}</div>
-          <div className="text-xs text-blue-700">LLM Wiki</div>
+        <img src={avatar} alt="프로필 사진" className="h-11 w-11 shrink-0 rounded-full bg-white object-cover ring-1 ring-slate-200" />
+        <div className="min-w-0">
+          <div className="truncate font-semibold leading-tight text-slate-900" title={name}>{name}</div>
+          <div className="mt-0.5 truncate text-xs text-blue-700">{profileName || 'LLM Wiki'}</div>
         </div>
       </div>
 
@@ -39,11 +43,6 @@ export function Sidebar({
 
       <div className="mt-auto pt-6">
         <ArchivedCourses courses={archived} onRestore={(id) => onSetArchived(id, false)} />
-      </div>
-
-      <div className="flex items-center gap-3 border-t border-slate-200 px-3 pt-4">
-        <img src={import.meta.env.VITE_AVATAR} alt="학습자" className="h-8 w-8 rounded-full object-cover" />
-        <div className="min-w-0 flex-1 text-sm font-medium text-slate-800">학습자</div>
       </div>
     </aside>
   );

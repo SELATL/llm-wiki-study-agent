@@ -8,9 +8,9 @@ from contextlib import contextmanager
 import pytest
 from fastapi.testclient import TestClient
 
-from konkuk_engine import backends, user_config
-from konkuk_engine.app import create_app
-from konkuk_engine.core import Settings
+from study_engine import backends, user_config
+from study_engine.app import create_app
+from study_engine.core import Settings
 from test_api import COURSE, SOURCE
 from test_model_routing import finish, flags, live
 

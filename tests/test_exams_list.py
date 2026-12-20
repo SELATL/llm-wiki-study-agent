@@ -58,7 +58,7 @@ def test_bad_files_are_skipped_not_fatal(client, caplog):
     (root / f'04_Feedback/sample/{orphan}.md').write_text(
         seed_fb.replace(SEED_FB, orphan).replace(SEED_EXAM, 'exam-20000000-0000-4000-8000-000000000009'))
 
-    with caplog.at_level(logging.WARNING, logger='konkuk_engine.pipeline'):
+    with caplog.at_level(logging.WARNING, logger='study_engine.pipeline'):
         r = c.get(URL)
     assert r.status_code == 200, r.text
     exams = r.json()['exams']

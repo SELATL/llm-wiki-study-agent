@@ -3,7 +3,7 @@ from dataclasses import replace
 import pytest
 from fastapi.testclient import TestClient
 
-from konkuk_engine.app import create_app
+from study_engine.app import create_app
 from test_api import BASE, COURSE
 from test_boundaries import setup
 

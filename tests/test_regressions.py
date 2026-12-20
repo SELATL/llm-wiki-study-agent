@@ -7,7 +7,7 @@ import pymupdf
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from konkuk_engine.app import create_app
+from study_engine.app import create_app
 from test_api import BASE, COURSE, LECTURE, SEED_FB, SUB, complete
 from test_boundaries import post, setup, upload, wait
 

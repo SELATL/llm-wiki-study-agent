@@ -11,6 +11,7 @@ const temp = mkdtempSync(resolve(tmpdir(), 'study-settings-ui-'));
 
 // A fresh clone: nothing configured, the server runs on fixture.
 const fresh = () => ({
+  avatar_url: '/avatar.svg', has_custom_avatar: false,
   needs_setup: true,
   config_error: false,
   sources: { llm: 'env', vault: 'env', branding: 'env' },
@@ -88,9 +89,17 @@ export const modal = (props) => renderToStaticMarkup(<SettingsModal saved={null}
   assert.ok(!disabled(html, '기본 체험 폴더 사용'));
   assert.ok(disabled(html, '경로 확인'), 'path check needs a path');
   assert.match(html, /\/abs\/project\/workspace_vault/);
-  for (const label of ['Direct API', 'Claude Code', 'Codex CLI', 'Hermes', '브랜딩 \\(선택\\)', '옵시디언 볼트 \\(LLM Wiki\\)']) {
+  for (const label of ['Direct API', 'Claude Code', 'Codex CLI', 'Hermes', '프로필', '워크스페이스 이름', '프로필 이름 \\(선택\\)', '사진 업로드', '기본으로 복원', '옵시디언 볼트 \\(LLM Wiki\\)']) {
     assert.match(html, new RegExp(label));
   }
+
+  assert.match(html, /src="\/avatar.svg"/);
+  assert.ok(disabled(html, '기본으로 복원'));
+  const photo = { has_custom_avatar: true, avatar_url: '/api/settings/avatar?v=123' };
+  const preview = ui.form({ ...owner(), ...photo });
+  assert.ok(preview.includes(`src="${API}${photo.avatar_url}"`));
+  assert.ok(!disabled(preview, '기본으로 복원'));
+  assert.doesNotMatch(preview, /브랜딩|학교\/워크스페이스 이름/);
 
   // Rendering: the owner's .env setup is shown as is, without onboarding.
   html = ui.form(owner());
@@ -153,15 +162,15 @@ export const modal = (props) => renderToStaticMarkup(<SettingsModal saved={null}
   assert.ok(!('api_key' in ui.llmOf(ui.draftFrom(stored)).direct), 'empty key field keeps the stored key');
   assert.equal(ui.patchFrom(stored, draft(stored, { clearKey: true })).llm.direct.api_key, '', 'delete sends ""');
 
-  // Branding: .env keeps the build-time name; saved branding replaces it.
+  // Profile names do not replace the workspace name.
   assert.equal(ui.displayName(null), 'Build Name');
-  assert.equal(ui.displayName(owner()), 'Build Name');
+  assert.equal(ui.displayName(owner()), 'Study Agent OS');
   const branded = owner();
   branded.sources.branding = 'user_config';
   branded.branding = { app_name: 'My App', workspace_name: null };
   assert.equal(ui.displayName(branded), 'My App');
   branded.branding.workspace_name = 'My School';
-  assert.equal(ui.displayName(branded), 'My School');
+  assert.equal(ui.displayName(branded), 'My App');
   assert.ok(ui.changesData(fresh(), owner()));
   assert.ok(!ui.changesData(owner(), branded), 'branding alone does not reload pages');
 
@@ -170,7 +179,7 @@ export const modal = (props) => renderToStaticMarkup(<SettingsModal saved={null}
   const logged = [];
   let reply = () => new Response('{}', { status: 200 });
   globalThis.fetch = async (url, init = {}) => {
-    calls.push({ url: String(url), method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : null });
+    calls.push({ url: String(url), method: init.method ?? 'GET', body: init.body instanceof FormData ? init.body : init.body ? JSON.parse(init.body) : null });
     return reply();
   };
   for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
@@ -220,6 +229,18 @@ export const modal = (props) => renderToStaticMarkup(<SettingsModal saved={null}
     body: { use_workspace_default: true },
   });
 
+  reply = json(200, photo);
+  const file = new File(['pixels'], 'test.png', {type: 'image/png'});
+  assert.deepEqual(await ui.updateAvatar(file), photo);
+  assert.equal(calls.at(-1).method, 'POST');
+  assert.equal(calls.at(-1).url, `${API}/api/settings/avatar`);
+  assert.deepEqual([...calls.at(-1).body.keys()], ['file']);
+  assert.equal(calls.at(-1).body.get('file').name, file.name);
+  await assert.rejects(ui.updateAvatar(new File([new Uint8Array(2 * 1024 * 1024 + 1)], 'big.png')), {code:'avatar_too_large'});
+  reply = json(200, {avatar_url:'/avatar.svg', has_custom_avatar:false});
+  assert.equal(ui.avatarSrc(await ui.updateAvatar(null)), '/avatar.svg');
+  assert.deepEqual(calls.at(-1), {url:`${API}/api/settings/avatar`, method:'DELETE', body:null});
+
   globalThis.fetch = async () => {
     throw new TypeError('offline');
   };
@@ -235,7 +256,7 @@ export const modal = (props) => renderToStaticMarkup(<SettingsModal saved={null}
     assert.doesNotMatch(readFileSync(file, 'utf8'), /localStorage|sessionStorage|console\./, file);
   }
 
-  console.log('Settings UI: onboarding, owner .env view, key masking, CLI badges, load states, request bodies, Korean errors passed.');
+  console.log('Settings UI: avatar upload/restore, onboarding, owner .env view, key masking, CLI badges, load states, request bodies, Korean errors passed.');
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }

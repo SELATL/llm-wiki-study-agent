@@ -13,9 +13,9 @@ import pymupdf
 import pytest
 from PIL import Image
 
-from konkuk_engine import runner, visualization as v
-from konkuk_engine.core import Error, ModelChoice, Settings, Vault
-from konkuk_engine.visual_child import python_tree, svg_tree
+from study_engine import runner, visualization as v
+from study_engine.core import Error, ModelChoice, Settings, Vault
+from study_engine.visual_child import python_tree, svg_tree
 from test_api import client, complete, COURSE, BASE, LECTURE
 
 SVG = '<svg width="800" height="500"><rect x="300" y="200" width="200" height="100" fill="#dddddd"/><line x1="400" y1="200" x2="400" y2="70" stroke="black" stroke-width="3"/><polygon points="400,60 390,80 410,80"/><text x="430" y="100">힘 F = 10 N</text><text x="400" y="350" text-anchor="middle">질량 m, α = 30°</text></svg>'
@@ -76,7 +76,7 @@ def test_entity_and_dimensions_rejected():
 def test_child_audit_denies_files_network_and_process(tmp_path):
     script = '''
 import socket, subprocess
-from konkuk_engine.visual_child import restrict
+from study_engine.visual_child import restrict
 restrict()
 for action in [lambda: open('/etc/passwd'), lambda: open('oops','w'), lambda: socket.socket(), lambda: subprocess.run(['true'])]:
     try: action()

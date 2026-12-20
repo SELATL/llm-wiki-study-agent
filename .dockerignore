@@ -1,5 +1,5 @@
 *
 !requirements.txt
 !entrypoint.py
-!konkuk_engine/
-!konkuk_engine/*.py
+!study_engine/
+!study_engine/*.py

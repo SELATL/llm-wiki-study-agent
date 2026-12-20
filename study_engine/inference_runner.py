@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from konkuk_engine import schemas as m  # noqa: E402
+from study_engine import schemas as m  # noqa: E402
 
 
 def pattern(t):

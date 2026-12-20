@@ -71,11 +71,10 @@ export function patchFrom(saved: Settings, d: Draft): SettingsPatch {
   return patch;
 }
 
-/** The name the shell shows. Branding from .env keeps the build-time name so the existing setup looks unchanged. */
+/** Keep the persisted keys: app_name labels the workspace, workspace_name labels its user. */
 export function displayName(s: Settings | null): string {
   const fallback = import.meta.env.VITE_DISPLAY_NAME;
-  if (!s || s.sources.branding !== 'user_config') return fallback;
-  return s.branding.workspace_name || s.branding.app_name || fallback;
+  return s?.branding.app_name || fallback;
 }
 
 /** Whether a save changed what the pages read (courses, models), so they should reload. */

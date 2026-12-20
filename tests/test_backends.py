@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from konkuk_engine import backends, cli_runner, inference_runner, user_config
-from konkuk_engine.core import Error, Settings
+from study_engine import backends, cli_runner, inference_runner, user_config
+from study_engine.core import Error, Settings
 from test_api import COURSE, LECTURE, complete
 from test_model_routing import finish
 from test_user_config import KEY, app
@@ -47,7 +47,7 @@ def test_cli_commands_name_binary_and_model_but_no_key(tmp_path, monkeypatch):
     monkeypatch.setattr(backends, 'find', lambda name: f'/opt/bin/{name}')
     for name in ('claude', 'codex'):
         argv, env = backends.BACKENDS[f'{name}_cli'].command(Settings(runtime=tmp_path), config(backend=f'{name}_cli', direct=dict(api_key=KEY), **{f'{name}_cli': dict(model='m-2')}))
-        assert argv[1:] == (str(ROOT / 'konkuk_engine/cli_runner.py'), '--cli', name, '--bin', f'/opt/bin/{name}', '--model', 'm-2') and env == {}
+        assert argv[1:] == (str(ROOT / 'study_engine/cli_runner.py'), '--cli', name, '--bin', f'/opt/bin/{name}', '--model', 'm-2') and env == {}
     monkeypatch.setattr(backends, 'find', lambda name: None)
     with pytest.raises(Error, match='not_configured'):
         backends.BACKENDS['claude_cli'].command(Settings(runtime=tmp_path), config(backend='claude_cli'))
@@ -213,7 +213,7 @@ def test_connection_test_drafts_and_unconfigured_backends(tmp_path, monkeypatch)
 FAKE_CLAUDE = '''#!{python}
 import json, os, sys
 sys.path.insert(0, {root!r})
-from konkuk_engine import fixture_runner
+from study_engine import fixture_runner
 query = sys.stdin.read()
 with open({log!r}, 'a') as f:
     f.write(json.dumps(dict(argv=sys.argv[1:], env=sorted(os.environ), home=os.environ.get('HOME'))) + '\\n')

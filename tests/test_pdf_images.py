@@ -3,7 +3,7 @@ import re
 import pymupdf
 import pytest
 
-from konkuk_engine import runner, visualization as v
+from study_engine import runner, visualization as v
 from test_api import client, complete, LECTURE
 from test_visualization import SPEC
 

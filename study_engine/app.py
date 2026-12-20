@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, UploadFile
 from starlette.exceptions import HTTPException
 
-from . import backends, runner, user_config
+from . import avatar, backends, runner, user_config
 from .core import COURSE, GUIDE_MAX, MEDIA, MAX, MODEL_SKILLS, RECORDS, ROLES, UUID, Error, Settings, Vault, check_guide, course_path, identifier, match, require, strict_json, to_utf8
 from .pipeline import Pipeline
 from .worker import Worker
@@ -35,6 +35,8 @@ class BodyLimit:
             # Room for a full-length guide even when every character is sent as a \uXXXX surrogate pair.
             cap += 12 * GUIDE_MAX
         code, status = ('upload_too_large', 413) if path == '/api/uploads' else ('invalid_request', 400)
+        if path == '/api/settings/avatar' and scope['method'] == 'POST':
+            cap, code, status = avatar.FORM_LIMIT, 'avatar_too_large', 413
         headers = dict(scope['headers'])
         size = 0
         length = headers.get(b'content-length', b'0')
@@ -135,6 +137,7 @@ def create_app(settings=None):
             logging.getLogger(__name__).error('invalid settings, serving 503: %s', exc)
             settings, settings_error = Settings(), True
     vault = Vault(settings.vault)
+    photo = avatar.Avatar(settings.runtime)
     env_vault = settings.vault
     pipeline = Pipeline(settings, vault)
     worker = Worker(settings, pipeline.execute, pipeline.recover)
@@ -180,7 +183,7 @@ def create_app(settings=None):
     origins = settings.origins if isinstance(settings.origins, list) and all(isinstance(o, str) and re.fullmatch(r'https?://[^/*\s]+', o) for o in settings.origins) else []
     if origins:
         from starlette.middleware.cors import CORSMiddleware
-        app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=['GET', 'POST', 'PATCH', 'PUT'], allow_headers=['Content-Type'], expose_headers=['Location'])
+        app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=['GET', 'POST', 'PATCH', 'PUT', 'DELETE'], allow_headers=['Content-Type'], expose_headers=['Location'])
     app.add_middleware(RequestOrigin, origins=origins)
 
     @app.exception_handler(Error)
@@ -355,6 +358,7 @@ def create_app(settings=None):
         branding = config.branding
         env_workspace = os.environ.get('DASHBOARD_NAME') or os.environ.get('UNIVERSITY_NAME') or None
         return dict(
+            **photo.profile(),
             needs_setup=not vault_ready or backend == 'fixture',
             config_error=error,
             sources=dict(llm='user_config' if config.llm.backend else 'env',
@@ -370,6 +374,32 @@ def create_app(settings=None):
     @app.get('/api/settings')
     def get_settings():
         return settings_body()
+
+    @app.post('/api/settings/avatar')
+    async def upload_avatar(request: Request):
+        require(request.headers.get('content-type', '').split(';')[0].strip().lower() == 'multipart/form-data',
+                'invalid_avatar', 400)
+        try:
+            async with request.form(max_files=1, max_fields=0) as form:
+                file = form.get('file')
+                require(isinstance(file, UploadFile), 'invalid_avatar', 400)
+                data = await file.read(avatar.LIMIT + 1)
+                require(len(data) <= avatar.LIMIT, 'avatar_too_large', 413)
+                mime = file.content_type
+        except (HTTPException, ValueError) as exc:
+            raise Error('invalid_avatar', 400) from exc
+        return await run_in_threadpool(photo.update, (data, mime))
+
+    @app.get('/api/settings/avatar')
+    def get_avatar():
+        data, mime = photo.read()
+        return Response(data, media_type=mime, headers={
+            'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+        })
+
+    @app.delete('/api/settings/avatar')
+    def delete_avatar():
+        return photo.update()
 
     def busy():
         """A vault switch must not strand a job or a pending wiki write in the old vault."""
