@@ -24,8 +24,11 @@ def valid(cls, data, code='runner_output_invalid', status=422):
         obj = cls.model_validate(data)
         require(type(data.get('schema_version', 1)) is int, code, status)
         return obj.model_dump()
-    except (ValidationError, AttributeError):
-        raise Error(code, status) from None
+    except ValidationError as e:
+        problems = [dict(at='.'.join(map(str, x['loc'])), why=x['type']) for x in e.errors()[:10]]
+        raise Error(code, status, dict(problems=problems), rejected=data) from None
+    except AttributeError:
+        raise Error(code, status, rejected=data) from None
 
 
 def parse(cls, raw, code='validation_error', status=422):
@@ -328,11 +331,16 @@ class Pipeline:
 
     @staticmethod
     def check_questions(questions, lectures, allowed=None):
-        require(unique(questions, 'id'), 'runner_output_invalid')
         refs = {l['id']: l['segments'] for l in lectures}
-        for q in questions:
-            require(unique(q['criteria'], 'id') and (allowed is None or set(q['target_issue_ids']) <= allowed), 'runner_output_invalid')
-            require(all(referenced(r, refs.get(r['lecture_id'], ())) for r in q['source_refs']), 'runner_output_invalid')
+        problems = [] if unique(questions, 'id') else [dict(at='questions', why='duplicate_id')]
+        for i, q in enumerate(questions):
+            if not unique(q['criteria'], 'id'):
+                problems.append(dict(at=f'questions.{i}.criteria', why='duplicate_id'))
+            if allowed is not None and not set(q['target_issue_ids']) <= allowed:
+                problems.append(dict(at=f'questions.{i}.target_issue_ids', why='not_in_priority_issues'))
+            problems.extend(dict(at=f'questions.{i}.source_refs.{j}', why='quote_not_in_lecture') for j, r in enumerate(q['source_refs']) if not referenced(r, refs.get(r['lecture_id'], ())))
+        if problems:
+            raise Error('runner_output_invalid', details=dict(problems=problems[:10]), rejected=dict(questions=questions))
 
     @staticmethod
     def check_awards(exam, items, code):
@@ -406,7 +414,8 @@ class Pipeline:
             body = [f'# {label}시험']
             body.extend(warnings)
             for q in questions:
-                body.extend(['', f"## {q['id']}", esc(q['prompt'])])
+                # Two trailing spaces keep the prompt's own line breaks, such as one line per sub-question.
+                body.extend(['', f"## {q['id']}", '  \n'.join(esc(line) for line in q['prompt'].splitlines() if line.strip())])
                 body.extend(visualization.markdown(i) for i in images if i['key'] == q['id'])
                 body.extend(f"- {c['id']} ({c['points']}점): {esc(c['answer'])}" for c in q['criteria'])
                 for r in q['source_refs']:

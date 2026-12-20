@@ -1,5 +1,6 @@
 import base64
 import csv
+import html
 import io
 import json
 import os
@@ -79,14 +80,68 @@ def inspect(data, ext, extract, cmd):
     return {'segments': rows, 'uncertain': not rows or any(not row['text'].strip() or (row['ocr_confidence'] is not None and row['ocr_confidence'] < 80) or '\ufffd' in row['text'] for row in rows)}
 
 
-def render(data, path, images=None):
+ACCENT = '#036B3F'
+TINT = '#EAF4EE'
+MUTED = '#6B7280'
+RULE = '#D5DDD8'
+# Sub-question markers such as (a), (2) or ③ that start a new line in the PDF when a prompt runs them together.
+SUB = re.compile(r'(?:^|(?<=\s))(?=(?:\((?:[a-h]|[1-9])\)|[①-⑨])\s)')
+# A leading tag that repeats the number or points badge, such as [12점] or [4차 시험 · 2번 · 12점].
+POINTS_TAG = re.compile(r'^\s*[\[【][^\]】\n]{0,40}?(?:\d+\s*(?:점|번|문항)|[Qq]\d+)[^\]】\n]{0,40}[\]】]\s*')
+# Characters models borrow for a superscript Unicode lacks (there is no superscript q).
+# Written as unicodedata.decomposition() would, so they take the superscript path.
+LOOKALIKE = {'\u146b': '<super> 0071'}
+# A second font for symbols the main font lacks (long arrows, angle brackets, n-ary operators), used when present.
+SYMBOL_FONT = '/System/Library/Fonts/Apple Symbols.ttf'
+QUESTION = re.compile(r'^##\s+(q\d{2})\s*$')
+FIGURE = re.compile(r'!\[([^\]\n]*)\]\(([^\s)]+)\)')
+
+
+class GlyphMissing(Exception):
+    pass
+
+
+def exam_data(text):
+    """The exam in a file's YAML frontmatter, or None when the file is not a well-formed exam."""
+    if not text.startswith('---\n') or '\n---\n' not in text:
+        return None
+    import yaml
+    try:
+        meta = yaml.safe_load(text[4:text.index('\n---\n')])
+    except yaml.YAMLError:
+        return None
+    ok = (isinstance(meta, dict) and str(meta.get('id', '')).startswith('exam-') and isinstance(meta.get('questions'), list) and meta['questions']
+          and all(isinstance(q, dict) and isinstance(q.get('id'), str) and isinstance(q.get('prompt'), str) and isinstance(q.get('criteria'), list)
+                  and all(isinstance(c, dict) and isinstance(c.get('points'), int) and isinstance(c.get('answer'), str) for c in q['criteria'])
+                  for q in meta['questions']))
+    return meta if ok else None
+
+
+def split_prompt(prompt):
+    """(points tag, stem, sub-questions): each sub-question starts on its own line."""
+    tag = POINTS_TAG.match(prompt)
+    prompt = prompt[tag.end():] if tag else prompt
+    lines = [part.strip() for line in prompt.splitlines() for part in (SUB.split(line) if len(SUB.findall(prompt)) >= 2 else [line]) if part.strip()]
+    subs = [i for i, line in enumerate(lines) if SUB.match(line)]
+    if not subs:
+        return lines, []
+    return lines[:subs[0]], lines[subs[0]:]
+
+
+def render(data, path, images=None, header=None):
+    from datetime import datetime, timezone
     from xml.sax.saxutils import escape
     from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER, TA_RIGHT
+    from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, LongTable, TableStyle, Image
+    from reportlab.platypus import (Flowable, HRFlowable, Image, KeepTogether, LongTable, PageBreak, Paragraph,
+                                    SimpleDocTemplate, Spacer, Table, TableStyle)
     text = data.decode('utf-8')
+    exam = exam_data(text)
     if text.startswith('---\n') and '\n---\n' in text:
         text = text.split('\n---\n', 1)[1]
     text = re.sub(r'\[\[([^\]\n]+)\]\]', lambda m: m[1].split('|')[-1], text)
@@ -96,57 +151,227 @@ def render(data, path, images=None):
         pdfmetrics.registerFont(font)
     except Exception:
         return {'error': 'pdf_font_unavailable'}
-    def drawable(s):
-        return all(c.isspace() or font.face.charToGlyph.get(ord(c)) for c in s)
-    # Math alphanumerics such as U+1D453 '𝑓' come from lecture PDFs; fall back to their NFKC form ('f') when the font lacks them.
-    text = ''.join(c if drawable(c) or not drawable(alt := unicodedata.normalize('NFKC', c)) else alt for c in text)
-    if not drawable(text):
-        return {'error': 'pdf_glyph_unsupported'}
-    def para(s, size=10):
-        return Paragraph(escape(s), ParagraphStyle('body', fontName='Korean', fontSize=size, leading=size * 1.45, wordWrap='CJK', spaceAfter=4))
-    story, table = [], []
-    def flush():
-        if table:
-            cols = len(table[0])
-            if cols <= 12 and all(len(row) == cols for row in table):
-                story.append(LongTable([[para(c) for c in row] for row in table], colWidths=[460 / cols] * cols, repeatRows=1, splitInRow=1, style=TableStyle([('GRID', (0, 0), (-1, -1), .4, colors.grey), ('VALIGN', (0, 0), (-1, -1), 'TOP')])))
+
+    def drawable(c):
+        return c.isspace() or bool(font.face.charToGlyph.get(ord(c)))
+
+    try:
+        symbols = TTFont('Symbols', SYMBOL_FONT)
+        pdfmetrics.registerFont(symbols)
+    except Exception:
+        symbols = None
+
+    def ink(s):
+        """Paragraph markup for plain text. A glyph the font lacks becomes a real superscript or subscript
+        (U+1D57 'ᵗ' -> <super>t</super>), a look-alike's intent (U+146B 'ᑫ' -> <super>q</super>), its NFKC form
+        (U+1D453 '𝑓' -> 'f'), or the symbol font's glyph (U+27F6 '⟶'); with none of these, the PDF is refused."""
+        out = []
+        for c in s:
+            if c == '\n':
+                out.append('<br/>')
+            elif drawable(c):
+                out.append(escape(c))
             else:
-                story.extend(para(' | '.join(row)) for row in table)
-            table.clear()
-    for line in text.splitlines():
-        image_match = re.fullmatch(r'!\[([^\]\n]*)\]\(([^\s)]+)\)', line.strip())
-        if image_match and image_match[2] in (images or {}):
+                tag, _, code = (LOOKALIKE.get(c) or unicodedata.decomposition(c)).partition(' ')
+                alt = unicodedata.normalize('NFKC', c)
+                if tag in ('<super>', '<sub>') and len(code.split()) == 1 and drawable(base := chr(int(code, 16))):
+                    out.append(f'{tag}{escape(base)}</{tag[1:]}')
+                elif alt and all(drawable(a) for a in alt):
+                    out.append(escape(alt))
+                elif symbols and symbols.face.charToGlyph.get(ord(c)):
+                    out.append(f'<font name="Symbols">{escape(c)}</font>')
+                else:
+                    raise GlyphMissing
+        return ''.join(out)
+
+    def unmark(s):
+        # Undo Markdown's backslash escapes and entities (pipeline.esc writes both), as the web viewer does.
+        return html.unescape(re.sub(r'\\([!-/:-@\[-`{-~])', r'\1', s))
+
+    def style(size=10.5, leading=None, color='#1F2933', **kw):
+        return ParagraphStyle('s', fontName='Korean', fontSize=size, leading=leading or size * 1.65, textColor=colors.HexColor(color), wordWrap='CJK', **kw)
+
+    BODY = style(spaceAfter=7)
+    SMALL = style(8.5, color=MUTED, spaceAfter=2)
+
+    def para(s, st=BODY):
+        return Paragraph(ink(s), st)
+
+    def figure(alt, url):
+        out = []
+        # The parent sends None for an asset it could not read; a broken PNG gets the same placeholder.
+        try:
+            raw = base64.b64decode(images[url], validate=True)
+            from PIL import Image as PILImage
+            with PILImage.open(io.BytesIO(raw), formats=['PNG']) as check:
+                w, h = check.size
+                if w * h > MAX_PIXELS or len(raw) > PNG_LIMIT:
+                    raise ValueError('image limit')
+                check.verify()
+            with PILImage.open(io.BytesIO(raw), formats=['PNG']) as check:
+                check.load()
+            scale = min(150 * mm / w, 150 * mm / h, 1)
+            out.append(Image(io.BytesIO(raw), width=w * scale, height=h * scale))
+        except Exception:
+            out.append(para(f'[그림을 불러오지 못했습니다: {url.rsplit("/", 1)[-1]}]', SMALL))
+        if alt:
+            out.append(para(alt, style(9, color=MUTED, alignment=TA_CENTER, spaceAfter=8)))
+        return out
+
+    class AnswerSpace(Flowable):
+        """A ruled box to work the problem in by hand, e.g. with a stylus on a tablet."""
+        def __init__(self, height):
+            super().__init__()
+            self.height = height
+
+        def wrap(self, width, _):
+            self.width = width
+            return width, self.height
+
+        def draw(self):
+            c = self.canv
+            c.setStrokeColor(colors.HexColor(RULE))
+            c.setLineWidth(.6)
+            c.roundRect(0, 0, self.width, self.height, 2 * mm)
+            c.setFont('Korean', 7.5)
+            c.setFillColor(colors.HexColor(MUTED))
+            c.drawString(3 * mm, self.height - 5 * mm, '풀이')
+            c.setDash(1, 2.5)
+            c.setStrokeColor(colors.HexColor('#E3E8E5'))
+            y = self.height - 14 * mm
+            while y > 5 * mm:
+                c.line(4 * mm, y, self.width - 4 * mm, y)
+                y -= 9 * mm
+
+    def footer(label):
+        def draw(canvas, doc):
+            canvas.saveState()
+            canvas.setFont('Korean', 8)
+            canvas.setFillColor(colors.HexColor(MUTED))
+            canvas.drawCentredString(A4[0] / 2, 12 * mm, f'– {doc.page} –')
+            if label:
+                canvas.drawString(22 * mm, 12 * mm, label)
+            canvas.restoreState()
+        return draw
+
+
+    def round_label():
+        n = (header or {}).get('round')
+        return f'{n}회차 시험지' if n else ('샘플 시험지' if exam.get('record_type') == 'sample' else '시험지')
+
+    def markdown_story():
+        H = {1: style(18, 26, spaceBefore=4, spaceAfter=10), 2: style(14, 21, spaceBefore=10, spaceAfter=6), 3: style(12, 18, spaceBefore=8, spaceAfter=4)}
+        story, table = [], []
+
+        def flush():
+            if table:
+                cols = len(table[0])
+                if cols <= 12 and all(len(row) == cols for row in table):
+                    story.append(LongTable([[para(unmark(c), style(9.5)) for c in row] for row in table], colWidths=[166 * mm / cols] * cols, repeatRows=1, splitInRow=1,
+                                           style=TableStyle([('GRID', (0, 0), (-1, -1), .4, colors.HexColor(RULE)), ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor(TINT)), ('VALIGN', (0, 0), (-1, -1), 'TOP')])))
+                    story.append(Spacer(1, 4 * mm))
+                else:
+                    story.extend(para(unmark(' | '.join(row))) for row in table)
+                table.clear()
+
+        for line in text.splitlines():
+            image = FIGURE.fullmatch(line.strip())
+            if image and image[2] in (images or {}):
+                flush()
+                story.extend(figure(unmark(image[1]), image[2]))
+                continue
+            if line.strip().startswith('|') and line.strip().endswith('|'):
+                row = [s.strip() for s in re.split(r'(?<!\\)\|', line.strip()[1:-1])]
+                if not all(re.fullmatch(r':?-+:?', c) for c in row):
+                    table.append(row)
+                continue
             flush()
-            # The parent sends None for an asset it could not read; a broken PNG gets the same placeholder.
-            try:
-                raw = base64.b64decode(images[image_match[2]], validate=True)
-                from PIL import Image as PILImage
-                with PILImage.open(io.BytesIO(raw), formats=['PNG']) as check:
-                    w, h = check.size
-                    if w * h > MAX_PIXELS or len(raw) > PNG_LIMIT:
-                        raise ValueError('image limit')
-                    check.verify()
-                with PILImage.open(io.BytesIO(raw), formats=['PNG']) as check:
-                    check.load()
-                scale = min(460 / w, 620 / h, 1)
-                story.append(Image(io.BytesIO(raw), width=w * scale, height=h * scale))
-            except Exception:
-                story.append(para(f'[그림을 불러오지 못했습니다: {image_match[2].rsplit("/", 1)[-1]}]'))
-            if image_match[1]:
-                story.append(para(image_match[1]))
-            continue
-        if line.strip().startswith('|') and line.strip().endswith('|'):
-            row = [s.strip() for s in re.split(r'(?<!\\)\|', line.strip()[1:-1])]
-            if not all(re.fullmatch(r':?-+:?', c) for c in row):
-                table.append(row)
-            continue
-        flush()
-        if line.strip():
+            if not line.strip():
+                continue
             heading = re.match(r'^(#{1,6})\s+(.*)', line)
-            story.append(para(heading[2], 18 if len(heading[1]) == 1 else 14) if heading else para(line))
-    flush()
+            item = re.match(r'^\s*[-*]\s+(.*)', line)
+            if heading:
+                story.append(para(unmark(heading[2]), H.get(len(heading[1]), H[3])))
+            elif item:
+                story.append(Paragraph('•&nbsp;&nbsp;' + ink(unmark(item[1])), style(leftIndent=5 * mm, firstLineIndent=-3.5 * mm, spaceAfter=4)))
+            else:
+                story.append(para(unmark(line)))
+        flush()
+        return story
+
+    def exam_story():
+        questions = exam['questions']
+        figures, notes, current = {}, [], None
+        for line in text.splitlines():
+            if q := QUESTION.match(line):
+                current = q[1]
+            elif (image := FIGURE.fullmatch(line.strip())) and image[2] in (images or {}):
+                figures.setdefault(current, []).append((unmark(image[1]), image[2]))
+            elif current is None and line.strip() and not line.startswith('#'):
+                notes.append(unmark(line.strip()))
+        total = sum(c['points'] for q in questions for c in q['criteria'])
+        try:
+            when = datetime.strptime(str(exam.get('created_at')), '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc).astimezone()
+            date = f'{when.year}년 {when.month}월 {when.day}일'
+        except ValueError:
+            date = ''
+        course = (header or {}).get('course') or str(exam.get('course', ''))
+        story = [
+            HRFlowable(width='100%', thickness=3, color=colors.HexColor(ACCENT), spaceAfter=7 * mm),
+            para(course, style(20, 27, color='#0F1F17', spaceAfter=1 * mm)),
+            para(' · '.join(x for x in (round_label(), date, f'{len(questions)}문항', f'{total}점 만점') if x), style(10, color=MUTED, spaceAfter=6 * mm)),
+        ]
+        label = style(9.5, color=ACCENT, alignment=TA_CENTER)
+        story.append(Table([[para('이름', label), '', para('학번', label), '', para('점수', label), para(f'/ {total}', style(9.5, color=MUTED, alignment=TA_RIGHT))]],
+                           colWidths=[16 * mm, 44 * mm, 16 * mm, 44 * mm, 16 * mm, 30 * mm], rowHeights=[12 * mm],
+                           style=TableStyle([('BOX', (0, 0), (-1, -1), .8, colors.HexColor(ACCENT)), ('INNERGRID', (0, 0), (-1, -1), .4, colors.HexColor(RULE)),
+                                             *[('BACKGROUND', (i, 0), (i, 0), colors.HexColor(TINT)) for i in (0, 2, 4)], ('VALIGN', (0, 0), (-1, -1), 'MIDDLE')])))
+        story += [Spacer(1, 4 * mm), para('※ 각 문항 아래 풀이 칸에 풀이 과정을 함께 쓰시오. 배점은 문항 오른쪽에 있습니다.', SMALL),
+                  HRFlowable(width='100%', thickness=.6, color=colors.HexColor(RULE), spaceBefore=4 * mm, spaceAfter=7 * mm)]
+        number = style(10.5, color='#FFFFFF', alignment=TA_CENTER)
+        badge = style(9.5, color=ACCENT, alignment=TA_CENTER)
+        stem_style = style(10.5, 18.5, spaceAfter=3 * mm)
+        sub_style = style(10.5, 18.5, leftIndent=8 * mm, firstLineIndent=-6 * mm, spaceAfter=2.5 * mm)
+        for n, q in enumerate(questions, 1):
+            stem, subs = split_prompt(q['prompt'])
+            points = sum(c['points'] for c in q['criteria'])
+            head = Table([[para(f'Q{n}', number), '', para(f'{points}점', badge)]], colWidths=[12 * mm, None, 18 * mm], rowHeights=[8 * mm],
+                         style=TableStyle([('BACKGROUND', (0, 0), (0, 0), colors.HexColor(ACCENT)), ('BACKGROUND', (2, 0), (2, 0), colors.HexColor(TINT)),
+                                           ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0)]))
+            block = [head, Spacer(1, 3.5 * mm), *[para(s, stem_style) for s in stem], *[para(s, sub_style) for s in subs]]
+            story.append(KeepTogether(block))
+            for alt, url in figures.get(q['id'], []):
+                story.extend(figure(alt, url))
+            story += [Spacer(1, 2 * mm), AnswerSpace(min(130, 48 + 24 * max(0, len(subs) - 1)) * mm)]
+            if n < len(questions):
+                story.append(HRFlowable(width='100%', thickness=.5, color=colors.HexColor(RULE), spaceBefore=8 * mm, spaceAfter=8 * mm))
+        for alt, url in figures.get(None, []):
+            story.extend(figure(alt, url))
+        story += [PageBreak(), HRFlowable(width='100%', thickness=3, color=colors.HexColor(ACCENT), spaceAfter=6 * mm),
+                  para('채점 기준 · 모범답안', style(16, 23, color='#0F1F17', spaceAfter=1 * mm)),
+                  para(f'{course} · {round_label()} · 채점자용', style(9.5, color=MUTED, spaceAfter=6 * mm))]
+        story.extend(para(note, SMALL) for note in notes)
+        cell = style(9.5, 15.5)
+        for n, q in enumerate(questions, 1):
+            rows = [[para(c.get('id', ''), style(8.5, color=MUTED)), para(c['answer'], cell), para(f"{c['points']}점", style(9.5, color=ACCENT, alignment=TA_RIGHT))] for c in q['criteria']]
+            block = [para(f"Q{n}  ·  {sum(c['points'] for c in q['criteria'])}점", style(11.5, 17, color=ACCENT, spaceBefore=5 * mm, spaceAfter=2 * mm)),
+                     Table(rows, colWidths=[12 * mm, None, 14 * mm], style=TableStyle([('LINEBELOW', (0, 0), (-1, -1), .4, colors.HexColor(RULE)), ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+                                                                                         ('TOPPADDING', (0, 0), (-1, -1), 4), ('BOTTOMPADDING', (0, 0), (-1, -1), 5)]))]
+            refs = [r for r in q.get('source_refs') or [] if isinstance(r, dict)]
+            if refs:
+                block.append(Spacer(1, 2 * mm))
+                block.extend(para(f"근거 · {r.get('locator', '')} — “{r.get('quote', '')}”", SMALL) for r in refs)
+            story.append(KeepTogether(block))
+        return story
+
+    try:
+        story = exam_story() if exam else markdown_story()
+    except GlyphMissing:
+        return {'error': 'pdf_glyph_unsupported'}
     out = io.BytesIO()
-    SimpleDocTemplate(out).build(story or [para(' ')])
+    label = ' · '.join(x for x in ((header or {}).get('course'), round_label()) if x) if exam else ''
+    doc = SimpleDocTemplate(out, pagesize=A4, leftMargin=22 * mm, rightMargin=22 * mm, topMargin=22 * mm, bottomMargin=24 * mm)
+    doc.build(story or [para(' ')], onFirstPage=footer(label), onLaterPages=footer(label))
     return out.getvalue()
 
 
@@ -161,7 +386,7 @@ def main():
     try:
         if op == 'render' and ext == 'json':
             payload = json.loads(data)
-            result = render(payload['markdown'].encode(), font, payload['images'])
+            result = render(payload['markdown'].encode(), font, payload['images'], payload.get('header'))
         else:
             result = render(data, font) if op == 'render' else inspect(data, ext, op == 'extract', cmd)
     except PageLimit:

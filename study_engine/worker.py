@@ -94,6 +94,15 @@ class Worker:
         require(row is not None, 'job_not_found', 404)
         return json.loads(row['data'])
 
+    def keep_rejected(self, jid, exc):
+        """Save the model output a check refused, newest 20 only, so the failing field can be read after the fact."""
+        folder = self.s.runtime / 'rejected'
+        folder.mkdir(mode=0o700, exist_ok=True)
+        (folder / f'{jid}.json').write_text(json.dumps(dict(error=exc.body, output=exc.rejected), ensure_ascii=False, indent=1))
+        for old in sorted(folder.glob('*.json'), key=lambda f: f.stat().st_mtime)[:-20]:
+            old.unlink()
+        logging.getLogger(__name__).error('job %s %s: %s (output kept in rejected/%s.json)', jid, exc.body['code'], json.dumps(exc.body['details'], ensure_ascii=False), jid)
+
     @staticmethod
     def finish(db, row, status, result=None, error=None):
         data = json.loads(row['data'])
@@ -129,6 +138,8 @@ class Worker:
         except Error as exc:
             result, error = None, exc.body
             status = 'timed_out' if error['code'] == 'execution_timeout' else 'failed'
+            if exc.rejected is not None:
+                self.keep_rejected(row['id'], exc)
         except Exception:
             logging.getLogger(__name__).error('job failed unexpectedly')
             result, status, error = None, 'failed', Error('service_unavailable', 503).body

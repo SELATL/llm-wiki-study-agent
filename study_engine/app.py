@@ -501,9 +501,15 @@ def create_app(settings=None):
         with worker.lock:
             pipeline.recover()
             data = vault.read(f'{course}/{path}')
+            header = None
+            if ext == 'md' and q and path.startswith('02_Exams/'):
+                # The PDF header names the course and the round the dashboard shows (nth live exam).
+                live = [e['id'] for e in pipeline.exams(course)['exams'] if e['record_type'] == 'live']
+                stem = path.rsplit('/', 1)[-1].removesuffix('.md')
+                header = dict(course=vault.registry()[course].title, round=live.index(stem) + 1 if stem in live else None)
         if ext == 'md' and q:
             from .visualization import pdf_payload
-            data = pdf_payload(vault, course, data)
+            data = pdf_payload(vault, course, data, header)
             data = runner.media(settings, worker.stop, 'render', 'json', data, time.monotonic() + min(30, settings.timeout))
             ext = 'pdf'
         return Response(data, media_type=MEDIA[ext], headers={'X-Content-Type-Options': 'nosniff'})

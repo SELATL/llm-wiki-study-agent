@@ -88,9 +88,11 @@ def parse_models(choices_raw, routes_raw):
 
 
 class Error(Exception):
-    def __init__(self, code, status=422):
+    """details reaches the API caller; rejected (the model output that broke a rule) stays server-side for diagnosis."""
+    def __init__(self, code, status=422, details=None, rejected=None):
         self.status = status
-        self.body = dict(code=code, message=code.replace('_', ' '), details={})
+        self.body = dict(code=code, message=code.replace('_', ' '), details=details or {})
+        self.rejected = rejected
         super().__init__(code)
 
 

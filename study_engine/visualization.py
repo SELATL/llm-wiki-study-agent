@@ -115,7 +115,7 @@ def exam(p, req, questions, regenerate, validate, deadline):
     return questions, images, warnings, status
 
 
-def pdf_payload(vault, course, data):
+def pdf_payload(vault, course, data, header=None):
     """Resolve only engine PNGs in this course, using Vault's no-symlink reads."""
     text = data.decode('utf-8')
     images = {}
@@ -133,6 +133,6 @@ def pdf_payload(vault, course, data):
             raw = b''
         valid = len(raw) <= PNG_LIMIT and raw.startswith(b'\x89PNG\r\n\x1a\n')
         images[url] = base64.b64encode(raw).decode() if valid else None
-    payload = json.dumps(dict(markdown=text, images=images), ensure_ascii=False).encode()
+    payload = json.dumps(dict(markdown=text, images=images, header=header), ensure_ascii=False).encode()
     require(len(payload) <= 20 * 1024**2, 'pdf_image_limit')
     return payload

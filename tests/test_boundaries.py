@@ -67,6 +67,32 @@ def test_reject_duplicate_runner_output_without_artifact(tmp_path):
     assert sorted(dst.iterdir()) == before
 
 
+
+def exam_reply(points=3, issues=(), quote='nowhere in the lecture'):
+    q = dict(id='q01', prompt='Explain.', criteria=[dict(id='c01', answer='A', points=points)],
+             source_refs=[dict(lecture_id=LECTURE, locator='line:1', quote=quote)], target_issue_ids=list(issues))
+    return json.dumps(dict(protocol_version=1, skill='examiner', output=dict(questions=[q])))
+
+
+@pytest.mark.parametrize('reply, problems', [
+    (exam_reply(points=12), [dict(at='questions.0.criteria.0.points', why='less_than_equal')]),
+    (exam_reply(issues=['made-up']), [dict(at='questions.0.target_issue_ids', why='not_in_priority_issues'),
+                                     dict(at='questions.0.source_refs.0', why='quote_not_in_lecture')]),
+])
+def test_rejected_exam_names_the_broken_field_and_keeps_the_output(tmp_path, reply, problems):
+    s = setup(tmp_path, runner_mode='live', command=(sys.executable, '-c', f'print({reply!r})'))
+    dst = s.vault / COURSE / '02_Exams/sample'
+    before = sorted(dst.iterdir())
+    with TestClient(create_app(s)) as c:
+        r = post(c, 'examiner', lecture_ids=[LECTURE])
+        job = wait(c, r.headers['location'])
+    assert job['error']['code'] == 'runner_output_invalid'
+    assert job['error']['details'] == dict(problems=problems)
+    kept = json.loads((s.runtime / 'rejected' / f"{job['job_id']}.json").read_text())
+    sent = json.loads(reply)['output']['questions'][0]
+    assert sent.items() <= kept['output']['questions'][0].items()
+    assert sorted(dst.iterdir()) == before
+
 def test_pdf_and_image_upload_and_manual_review(tmp_path):
     s = setup(tmp_path, tesseract='/nonexistent/tesseract')
     with TestClient(create_app(s)) as c:

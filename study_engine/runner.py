@@ -122,7 +122,7 @@ def reply(raw, skill):
         require(set(result) == {'protocol_version', 'skill', 'output'} and type(result['protocol_version']) is int and result['protocol_version'] == 1 and result['skill'] == skill and isinstance(result['output'], dict), 'runner_output_invalid')
         return result['output']
     except (ValueError, TypeError, KeyError, RecursionError):
-        raise Error('runner_output_invalid') from None
+        raise Error('runner_output_invalid', dict(problems=[dict(at='', why='not_protocol_json')]), rejected=raw.decode('utf-8', 'replace')) from None
 
 
 def media(s, stop, op, ext, data, deadline):
