@@ -20,27 +20,34 @@ cp -n .env.example .env
 cp -n frontend/.env.example frontend/.env
 ```
 
-처음이라면 아래 명령으로 **새 폴더**에 샘플 볼트를 복사하세요. 이미 같은 이름의 폴더가 있으면 복사하지 않습니다.
-
-```bash
-mkdir "$HOME/StudyVault" && cp -R tests/fixtures/vault/. "$HOME/StudyVault/"
-printf '%s\n' "$HOME/StudyVault"
-```
-
-루트 `.env`에서 `VAULT_PATH`에 출력된 절대 경로를 넣고 `UNIVERSITY_NAME`에 학교명을 적습니다. 학교명을 비워 두면 `APP_NAME`이 표시됩니다. 기존 전용 볼트를 연결하려면 [볼트 구조](ARCHITECTURE.md)에 맞는 `00_System/courses.yml`이 필요합니다. 심볼릭 링크와 셸 변수는 경로에 사용할 수 없습니다.
+서버를 켜고 대시보드를 엽니다.
 
 ```bash
 scripts/launcher.sh start
 scripts/launcher.sh open
 ```
 
-기본값인 `fixture`는 모델 호출 없이 정해진 예시로 동작합니다. 이 모드에서도 업로드와 학습 결과는 볼트에 저장됩니다. 대시보드는 실사용 기록을 표시하므로 새 과목을 만들고 자료를 올려 시작하세요.
+### 1분 시작: 대시보드 `⚙️ 설정`
 
-## 실제 AI 연결
+처음 열면 `⚙️ 설정` 창이 자동으로 뜹니다. 나중에는 오른쪽 위 `⚙️ 설정` 버튼으로 엽니다. 입력한 값은 이 컴퓨터의 `.runtime/user_config.json`(권한 0600, Git 제외)에만 저장되고, 저장하면 재시작 없이 바로 적용됩니다.
 
-인증을 마친 Hermes CLI를 준비합니다. 루트 `.env`에서 `HERMES_CMD`를 예제의 JSON 배열로 교체하고 Python, `hermes_runner.py`, Hermes 실행 파일의 절대 경로를 지정합니다. `RUNNER_MODE=live`로 바꾼 뒤 재시작하세요. 선택 모델과 작업별 기본값은 `MODEL_CHOICES`, `TASK_MODELS`로 설정합니다. [API 예시](API_SPEC.md)를 참고하세요.
+1. **LLM 백엔드**를 고르고 `연결 테스트`를 누릅니다.
+   - **Direct API**: OpenAI, Anthropic, 또는 OpenAI 호환 Base URL(학교 AI 게이트웨이, OpenRouter, 로컬 Ollama `http://127.0.0.1:11434/v1` 등)을 고르고 모델명과 API 키를 넣습니다. 키는 화면에 다시 표시되지 않고 `sk-...1234`처럼 가려집니다. 원격 주소는 https만 허용합니다.
+   - **Claude Code / Codex CLI**: 이 컴퓨터에 `claude` 또는 `codex`가 설치되어 로그인되어 있으면 `감지됨` 배지가 붙습니다. 도구·MCP·웹 검색을 끄고(Codex는 읽기 전용 샌드박스까지) 모델 응답만 받습니다. CLI 백엔드는 이미지 입력을 쓰지 않으므로 시험지 그림 교차 검수는 건너뛰고 시험지는 그대로 만듭니다.
+   - **Hermes**: 루트 `.env`의 `HERMES_CMD`, `MODEL_CHOICES`, `TASK_MODELS`를 그대로 씁니다(아래 고급 설정).
+2. **옵시디언 볼트**에 볼트의 절대 경로를 넣고 `경로 확인`을 누릅니다. 옵시디언 볼트면 `.obsidian` 배지가 붙습니다. 처음 쓰는 볼트면 `Wiki 구조 초기화`로 `00_System/courses.yml`과 `weakness_log.md`를 만듭니다. 기존 파일은 덮어쓰지 않습니다. 옵시디언을 아직 쓰지 않는다면 `기본 체험 폴더 사용`으로 프로젝트 안의 `workspace_vault/`(Git 제외)를 만듭니다.
+3. 필요하면 **브랜딩**에 앱 이름과 학교/워크스페이스 이름을 적고 `저장`합니다.
+4. 왼쪽 `+ 새 과목 추가`로 과목을 만들고 강의 자료를 올립니다. 과목 폴더(`01_Lectures`…`05_Wiki`)와 그림 폴더 `assets/`는 과목마다 자동으로 생깁니다.
 
-실제 모델로 전송할 수 있는 자료만 사용하세요. 키는 브라우저에 공개되는 `VITE_` 변수나 저장소에 넣지 마세요.
+LLM을 연결하기 전에는 `fixture` 모드로, 모델 호출 없이 정해진 예시 응답으로 동작합니다. 실제 모델로 보내도 되는 자료만 올리세요.
+
+### 설정 우선순위
+
+`⚙️ 설정`에서 저장한 값이 루트 `.env`보다 우선합니다. 비워 둔 항목과, `user_config.json`이 없을 때는 `.env`(`RUNNER_MODE`, `HERMES_CMD`, `VAULT_PATH`, `APP_NAME` 등)를 그대로 씁니다. 키는 브라우저에 공개되는 `VITE_` 변수나 저장소에 넣지 마세요. 세부 계약은 [HTTP API](API_SPEC.md)의 "설정과 온보딩" 절에 있습니다.
+
+## 고급 설정: Hermes와 `.env`
+
+인증을 마친 Hermes CLI를 쓰려면 루트 `.env`에서 `HERMES_CMD`를 예제의 JSON 배열로 교체하고 Python, `hermes_runner.py`, Hermes 실행 파일의 절대 경로를 지정합니다. `RUNNER_MODE=live`로 바꾼 뒤 재시작하세요. 선택 모델과 작업별 기본값은 `MODEL_CHOICES`, `TASK_MODELS`로 설정합니다. 볼트를 `.env`로 지정하려면 `VAULT_PATH`에 절대 경로를 넣습니다. 샘플 과목이 든 볼트로 시작하려면 새 폴더에 `tests/fixtures/vault`를 복사하세요(`mkdir "$HOME/StudyVault" && cp -R tests/fixtures/vault/. "$HOME/StudyVault/"`).
 
 ## 실행 관리와 iPad 접속
 
@@ -59,7 +66,7 @@ scripts/launcher.sh stop
 
 ```bash
 .venv/bin/python -m pytest -q
-(cd frontend && npm run typecheck && npm run build)
+(cd frontend && npm run typecheck && npm run build && node scripts/check-settings.mjs && node scripts/check-visualization.mjs)
 ```
 
 테스트는 저장소의 샘플 볼트를 복사해 사용합니다. [프론트엔드 안내](frontend/README.md)와 [HTTP API](API_SPEC.md)에서 세부 동작을 확인할 수 있습니다.

@@ -5,7 +5,7 @@ import re
 import sys
 import time
 
-from . import runner
+from . import backends, runner
 from .core import Error, UUID, identifier, require
 from .visual_child import PNG_LIMIT
 
@@ -57,19 +57,27 @@ def chat(p, course, text, specs, deadline):
     return text + ''.join('\n\n' + markdown(i, course) for i in images) + ''.join('\n\n' + w for w in warnings)
 
 
+def reviewed(result, by):
+    require(set(result) == {'needs_revision', 'feedback'} and type(result['needs_revision']) is bool and isinstance(result['feedback'], str) and len(result['feedback']) <= 4000, 'runner_output_invalid')
+    return result, by
+
+
 def review(p, req, questions, images, deadline):
     """Internal automatic review. A manually selected examiner is unaffected."""
-    if p.s.runner_mode == 'fixture' or any(str(arg).endswith('inference_runner.py') for arg in p.s.command):
+    name, _ = backends.active(p.s)
+    if not backends.BACKENDS[name].supports_images or (name == 'hermes' and any(str(arg).endswith('inference_runner.py') for arg in p.s.command)):
         raise Error('visual_review_unavailable')
     payload = dict(questions=questions, images=[dict(question_id=i['key'], alt=i['alt'], png=base64.b64encode(i['png']).decode()) for i in images])
+    request = dict(skill='visual_review', course=req['course'], record_type=req['record_type'])
+    if name == 'direct':
+        # One configured model, no routing: review with it once.
+        return reviewed(*runner.execute(p.s, p.worker.stop, request, payload, deadline))
     primary = 'claude-sonnet'
     require(primary in p.s.choices, 'visual_review_unavailable')
     for choice in (primary, 'gpt-sol'):
         require(choice in p.s.choices, 'visual_review_unavailable')
         try:
-            result, by = runner.execute(p.s, p.worker.stop, dict(skill='visual_review', course=req['course'], record_type=req['record_type'], model=choice), payload, deadline)
-            require(set(result) == {'needs_revision', 'feedback'} and type(result['needs_revision']) is bool and isinstance(result['feedback'], str) and len(result['feedback']) <= 4000, 'runner_output_invalid')
-            return result, by
+            return reviewed(*runner.execute(p.s, p.worker.stop, request | dict(model=choice), payload, deadline))
         except Error as exc:
             if choice == primary and exc.body['code'] == 'model_unavailable':
                 continue

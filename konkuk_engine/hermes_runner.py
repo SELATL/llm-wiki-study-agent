@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from konkuk_engine.core import MODEL_UNAVAILABLE_EXIT  # noqa: E402
-from konkuk_engine.inference_runner import SYSTEM, Fail  # noqa: E402
+from konkuk_engine.inference_runner import SYSTEM, Fail, extract_object  # noqa: E402
 
 # Hermes rejects unknown toolset names; context_engine resolves to no tool schemas (measured: 712 vs 12253 input tokens).
 NO_TOOLS = 'context_engine'
@@ -33,22 +33,6 @@ def hermes_argv(opts):
         if value := getattr(opts, flag):
             argv += [f'--{flag}', value]
     return argv, home
-
-
-def extract_object(text):
-    """Return the first top-level JSON object in text as its original substring, so duplicate keys survive."""
-    decoder = json.JSONDecoder()
-    start = text.find('{')
-    while start != -1:
-        try:
-            value, end = decoder.raw_decode(text, start)
-        except ValueError:
-            start = text.find('{', start + 1)
-            continue
-        if isinstance(value, dict):
-            return text[start:end]
-        start = text.find('{', end)
-    raise Fail('no JSON object in Hermes response')
 
 
 def run(req, opts):

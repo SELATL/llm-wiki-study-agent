@@ -10,6 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import backends
 from .core import MODEL_UNAVAILABLE_EXIT, Error, require, strict_json
 
 
@@ -90,20 +91,22 @@ def flags(choice, reasoning):
     return ['--provider', choice.provider, '--model', choice.model] + (['--reasoning', reasoning] if reasoning else [])
 
 
-def execute(s, stop, request, input_data, deadline):
-    """Run one skill and return (output, answered_by). answered_by names the routed model that answered, or None."""
+def execute(s, stop, request, input_data, deadline, llm=None):
+    """Run one skill and return (output, answered_by). answered_by names the routed model that answered, or None.
+
+    llm is (backend name, UserConfig); by default the stored settings are read for every call."""
     skill = request['skill']
-    data = json.dumps(dict(protocol_version=1, skill=skill, course='' if skill == 'interviewer' else request['course'], record_type=request['record_type'], prompt=request.get('prompt', ''), input=input_data), ensure_ascii=False).encode()
+    data = json.dumps(dict(protocol_version=1, skill=skill, course='' if skill in ('interviewer', 'connection_test') else request['course'], record_type=request['record_type'], prompt=request.get('prompt', ''), input=input_data), ensure_ascii=False).encode()
     require(len(data) <= (24 * 1024**2 if skill == 'visual_review' else 1024**2), 'input_too_large')
-    if s.runner_mode == 'fixture':
-        return reply(invoke(s, stop, (sys.executable, str(HERE / 'fixture_runner.py')), data, deadline), skill), None
-    env = {k: os.environ[k] for k in ('MODEL_URL', 'MODEL_NAME', 'MODEL_API_KEY') if k in os.environ}
-    plan = attempts(s, skill, request.get('model'))
+    name, config = llm or backends.active(s)
+    backend = backends.BACKENDS[name]
+    argv, env = backend.command(s, config)
+    plan = attempts(s, skill, request.get('model')) if backend.routes else []
     if not plan:
-        return reply(invoke(s, stop, s.command, data, deadline, env=env), skill), None
+        return reply(invoke(s, stop, argv, data, deadline, env=env), skill), None
     for i, (choice, reasoning) in enumerate(plan):
         try:
-            raw = invoke(s, stop, (*s.command, *flags(choice, reasoning)), data, deadline, env=env)
+            raw = invoke(s, stop, (*argv, *flags(choice, reasoning)), data, deadline, env=env)
         except Error as exc:
             # Only an automatic route has a second entry, so an explicit pick fails here.
             if exc.body['code'] == 'model_unavailable' and i + 1 < len(plan):

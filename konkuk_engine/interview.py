@@ -3,6 +3,7 @@ import json
 import re
 from typing import Literal
 
+from . import backends
 from .core import Error, RECORDS, UUID, identifier, match, note, now, require
 from .pipeline import digest, esc, output, parse, referenced, valid
 from .schemas import Visualization, Course, LectureRef, Record, Stamp, Strict, id_type, series, text
@@ -226,7 +227,7 @@ def submit(p, course, data, sid=None):
     require(isinstance(msg, str) and len(msg) <= 2000 and not re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]', msg))
     req = dict(skill='interviewer', course=course, message=msg.strip())
     if 'model' in data:
-        require(isinstance(data['model'], str) and data['model'] in p.s.choices, 'unknown_model', 400)
+        require(isinstance(data['model'], str) and data['model'] in backends.choices(p.s), 'unknown_model', 400)
         req['model'] = data['model']
     with p.worker.lock:
         p.recover()
