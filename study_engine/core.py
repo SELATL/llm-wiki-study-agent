@@ -34,7 +34,7 @@ class Course(NamedTuple):
 
 
 # Skills that call a model. A route keyed by any other name is a config error.
-MODEL_SKILLS = ('examiner', 'grader', 'tutor', 'interviewer', 'notes')
+MODEL_SKILLS = ('examiner', 'grader', 'tutor', 'interviewer', 'notes', 'memory')
 REASONING = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
 # hermes_runner exits with this when the provider reports exhausted credit, quota or a rate limit (HTTP 402/429).
 MODEL_UNAVAILABLE_EXIT = 3
@@ -234,8 +234,8 @@ class Settings:
     runner_mode: str = 'fixture'
     command: tuple = ()
     queue_size: int = 16
-    queue_timeout: float = 300
-    timeout: float = 120
+    queue_timeout: float = 360
+    timeout: float = 300
     upload_limit: int = MAX
     font: str | None = None
     tesseract: str | None = None
@@ -254,7 +254,7 @@ class Settings:
                 'service_unavailable', 503)
         require(os.environ.get('JOB_WORKERS', '1') == '1', 'service_unavailable', 503)
         choices, routes = parse_models(os.environ.get('MODEL_CHOICES', '[]'), os.environ.get('TASK_MODELS', '{}'))
-        return cls(vault, runtime, os.environ.get('RUNNER_MODE', 'fixture'), tuple(strict_json(os.environ.get('HERMES_CMD', '[]'))), int(os.environ.get('JOB_QUEUE_SIZE', '16')), float(os.environ.get('JOB_QUEUE_TIMEOUT_S', '300')), float(os.environ.get('JOB_TIMEOUT_S', '120')), int(os.environ.get('UPLOAD_LIMIT_BYTES', str(MAX))), os.environ.get('PDF_FONT_PATH'), os.environ.get('TESSERACT_CMD'), strict_json(os.environ.get('CORS_ORIGINS', '[]')), choices, routes)
+        return cls(vault, runtime, os.environ.get('RUNNER_MODE', 'fixture'), tuple(strict_json(os.environ.get('HERMES_CMD', '[]'))), int(os.environ.get('JOB_QUEUE_SIZE', '16')), float(os.environ.get('JOB_QUEUE_TIMEOUT_S', '360')), float(os.environ.get('JOB_TIMEOUT_S', '300')), int(os.environ.get('UPLOAD_LIMIT_BYTES', str(MAX))), os.environ.get('PDF_FONT_PATH'), os.environ.get('TESSERACT_CMD'), strict_json(os.environ.get('CORS_ORIGINS', '[]')), choices, routes)
 
 
 D_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -281,7 +281,7 @@ class Vault:
                 os.close(fd)
                 fd = nxt
             for part in parts[:-1]:
-                if create and (part == 'assets' or part in RECORDS or (part in ('06_Interviews', ROLES['note']) and parts[1:3] in ([part, 'sample'], [part, 'live']))) and part not in os.listdir(fd):
+                if create and (part == 'assets' or part in RECORDS or (part in ('06_Interviews', '08_Chats', ROLES['note']) and parts[1:3] in ([part, 'sample'], [part, 'live']))) and part not in os.listdir(fd):
                     try:
                         os.mkdir(part, dir_fd=fd)
                     except FileExistsError:
@@ -394,6 +394,13 @@ class Vault:
                     os.unlink(temp, dir_fd=fd)
                 except FileNotFoundError:
                     pass
+
+    def remove(self, path, expected):
+        # Only the exact content the caller read, so an edit made meanwhile survives.
+        with self.parent(path) as (fd, target):
+            require(self._read(fd, target) == expected, 'wiki_recovery_conflict', 503)
+            os.unlink(target, dir_fd=fd)
+            os.fsync(fd)
 
     def courses(self):
         try:

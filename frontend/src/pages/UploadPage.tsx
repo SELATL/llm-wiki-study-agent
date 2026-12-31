@@ -1,11 +1,27 @@
 import { getInterview, interviewActions, sendInterview, type Interview, type InterviewAction } from '../api';
 import { InterviewPanel, chip } from '../components/InterviewPanel';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { ACCEPT, createJob, getExams, getModels, getSources, RECORD_TYPE, uploadFile, type JobRequest, type ModelCatalog } from '../api';
+import {
+  ACCEPT,
+  createJob,
+  deleteChat,
+  getChat,
+  getChats,
+  getExams,
+  getModels,
+  getSources,
+  RECORD_TYPE,
+  TERMINAL_STATUSES,
+  uploadFile,
+  type Chat,
+  type JobRequest,
+  type ModelCatalog,
+} from '../api';
+import { ChatList, chatTitle } from '../components/ChatList';
 import { JobCard } from '../components/JobCard';
-import { nameSources, SourcesPanel, type SourceFile, type UploadKind, type UploadProgress } from '../components/SourcesPanel';
-import { ErrorNotice } from '../components/ui';
-import { liveRounds, roundLabel, type Round, type Tracked } from '../lib/derive';
+import { nameSources, SourcesDialog, type SourceFile, type UploadKind, type UploadProgress } from '../components/SourcesDialog';
+import { ErrorNotice, Spinner } from '../components/ui';
+import { fullTitle, liveRounds, type Round, type Tracked } from '../lib/derive';
 import { toErrorInfo, type ErrorInfo } from '../lib/errors';
 import { useResource } from '../lib/useResource';
 
@@ -40,6 +56,7 @@ const MODE_KEYS = Object.keys(MODES) as Mode[];
 
 const MAX_PROMPT = 2000;
 const MAX_SOURCES = 10;
+const POLL_MS = 900;
 
 /** Opens the page ready to grade an answer sheet against one exam. */
 export interface UploadIntent {
@@ -57,10 +74,13 @@ interface Props {
   rememberedNames: Readonly<Record<string, string>>;
   tracked: Tracked[];
   onTrack: (t: Tracked) => void;
+  /** The open chat; null starts a new one with the next request. */
+  chatId: string | null;
+  onChat: (id: string | null) => void;
   onOpenExams: () => void;
 }
 
-export function UploadPage({ course, intent, rememberedNames, tracked, onTrack, onOpenExams }: Props) {
+export function UploadPage({ course, intent, rememberedNames, tracked, onTrack, chatId, onChat, onOpenExams }: Props) {
   const [tab, setTab] = useState<UploadKind>('lecture');
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const [progress, setProgress] = useState<UploadProgress | null>(null);
@@ -68,7 +88,7 @@ export function UploadPage({ course, intent, rememberedNames, tracked, onTrack, 
   // Bumped after each upload so the vault file list refetches.
   const [uploaded, setUploaded] = useState(0);
   const picker = useRef<HTMLInputElement>(null);
-  const pickFor = useRef<{ kind: UploadKind; forGrading: boolean }>({ kind: 'lecture', forGrading: false });
+  const [addingSources, setAddingSources] = useState(false);
 
   const [mode, setMode] = useState<Mode>('tutor');
   const [text, setText] = useState('');
@@ -78,6 +98,61 @@ export function UploadPage({ course, intent, rememberedNames, tracked, onTrack, 
   const [modelPick, setModelPick] = useState<{ mode: Mode; id: string } | null>(null);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<ErrorInfo | null>(null);
+
+  // Bumped to refetch the open chat, and the list after a chat is deleted.
+  const [changes, setChanges] = useState(0);
+  const [listChanges, setListChanges] = useState(0);
+  const chat = useResource(chatId, () => getChat(course, chatId!), changes);
+  const turns = chat.data?.turns ?? [];
+  const chatStatuses = [...turns, ...tracked].map((t) => t.job.job_id + t.job.status).join(',');
+  const chats = useResource(course, () => getChats(course), `${listChanges} ${chatStatuses}`);
+  const waiting = turns.filter((t) => !TERMINAL_STATUSES.includes(t.job.status)).length;
+
+  // The server holds the chat, so an unfinished request is followed there, also when another browser sent it.
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setTimeout(() => setChanges((n) => n + 1), POLL_MS);
+    return () => window.clearTimeout(timer);
+  }, [chat.data, chat.error]);
+
+  // A chat deleted elsewhere leaves a new one open.
+  useEffect(() => {
+    if (chat.error?.code === 'chat_not_found') onChat(null);
+  }, [chat.error]);
+
+  // Opening a chat selects the sources its last request used. A chat just started keeps the current selection.
+  const [restoring, setRestoring] = useState(chatId);
+  useEffect(() => {
+    if (!chat.data || chat.data.id !== restoring) return;
+    setRestoring(null);
+    setChecked(new Set(chat.data.turns.filter((t) => t.job.skill !== 'grader').at(-1)?.source_ids));
+  }, [chat.data, restoring]);
+
+  const lastTurn = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    lastTurn.current?.scrollIntoView({ block: 'start' });
+  }, [chat.data?.id, turns.length]);
+
+  function openChat(id: string | null) {
+    if (interviewing) chooseMode('tutor');
+    setSendError(null);
+    if (id === chatId && !interviewing) return;
+    setRestoring(id);
+    setChecked(new Set());
+    onChat(id);
+  }
+
+  async function removeChat(target: Chat) {
+    if (!window.confirm(`'${chatTitle(target)}' 대화를 삭제할까요?\n옵시디언의 이 대화 정리와, 여기서 배운 프로필과 약점 기록도 함께 지워집니다. 직접 고친 내용과 만든 시험지, 자료 파일은 남습니다.`)) return;
+    setSendError(null);
+    try {
+      await deleteChat(course, target.id);
+      if (target.id === chatId) openChat(null);
+    } catch (e) {
+      setSendError(toErrorInfo(e));
+    }
+    setListChanges((n) => n + 1);
+  }
 
   // An intent from '답안 제출하러 가기' sets up grading, also when this page is already open.
   const [appliedIntent, setAppliedIntent] = useState<UploadIntent | undefined>();
@@ -134,11 +209,6 @@ export function UploadPage({ course, intent, rememberedNames, tracked, onTrack, 
     } finally {
       setProgress(null);
     }
-  }
-
-  function openPicker(kind: UploadKind, forGrading = false) {
-    pickFor.current = { kind, forGrading };
-    picker.current?.click();
   }
 
   function check(ids: string[], on: boolean) {
@@ -208,7 +278,7 @@ export function UploadPage({ course, intent, rememberedNames, tracked, onTrack, 
 
     if (mode === 'examiner') {
       const n = checkedLectures.length;
-      if (n < 1 || n > MAX_SOURCES) return { req: null, note: `오른쪽 자료에서 강의를 1–${MAX_SOURCES}개 선택하세요` };
+      if (n < 1 || n > MAX_SOURCES) return { req: null, note: `자료 추가에서 강의를 1–${MAX_SOURCES}개 선택하세요` };
       return {
         req: { skill: 'examiner', course, lecture_ids: checkedLectures.map((u) => u.id), ...extra },
         note: `강의 ${n}개로 출제`,
@@ -216,7 +286,7 @@ export function UploadPage({ course, intent, rememberedNames, tracked, onTrack, 
     }
     if (mode === 'notes') {
       const n = checkedLectures.length;
-      if (n < 1 || n > MAX_SOURCES) return { req: null, note: `오른쪽 자료에서 강의를 1–${MAX_SOURCES}개 선택하세요` };
+      if (n < 1 || n > MAX_SOURCES) return { req: null, note: `자료 추가에서 강의를 1–${MAX_SOURCES}개 선택하세요` };
       return {
         req: { skill: 'notes', course, lecture_ids: checkedLectures.map((u) => u.id), ...extra },
         note: `강의 ${n}개로 요점 정리`,
@@ -227,7 +297,7 @@ export function UploadPage({ course, intent, rememberedNames, tracked, onTrack, 
       if (!submission) return { req: null, note: '제출 답안을 고르거나 첨부하세요' };
       return {
         req: { skill: 'grader', course, exam_id: round.exam.id, submission_id: submission.id, ...extra },
-        note: `${roundLabel(round.n)} · ${submission.name}`,
+        note: `${fullTitle(round)} · ${submission.name}`,
       };
     }
     const attached = [...checkedLectures, ...checkedSubmissions];
@@ -252,14 +322,14 @@ export function UploadPage({ course, intent, rememberedNames, tracked, onTrack, 
     setSendError(null);
     setSending(true);
     try {
-      const { job, location } = await createJob(req);
-      const prompt = text.trim();
+      const { job, location } = await createJob(req, chatId);
       onTrack({
         job,
         location,
         ...('skill' in req && req.skill === 'grader' ? { examId: req.exam_id } : {}),
-        ...(prompt ? { prompt } : {}),
       });
+      onChat(job.chat_id);
+      setChanges((n) => n + 1);
       setText('');
     } catch (e) {
       setSendError(toErrorInfo(e));
@@ -275,7 +345,9 @@ export function UploadPage({ course, intent, rememberedNames, tracked, onTrack, 
     void send();
   }
 
-  const running = tracked.filter((t) => t.job.status === 'queued' || t.job.status === 'running').length;
+  const selected = mode === 'tutor' ? [...checkedLectures, ...checkedSubmissions] : checkedLectures;
+  const openedChat = chats.data?.find((c) => c.id === chatId);
+  const sourceError = uploadError ?? sources.error;
 
   return (
     <div className="flex min-h-full flex-col lg:h-full lg:flex-row">
@@ -290,7 +362,7 @@ export function UploadPage({ course, intent, rememberedNames, tracked, onTrack, 
         onChange={(e) => {
           const files = Array.from(e.target.files ?? []);
           e.target.value = '';
-          void addFiles(files, pickFor.current.kind, pickFor.current.forGrading);
+          void addFiles(files, 'submission', true);
         }}
       />
 
@@ -301,22 +373,24 @@ export function UploadPage({ course, intent, rememberedNames, tracked, onTrack, 
               <InterviewPanel course={course} files={byKind.lecture} selected={checkedLectures}
                 session={session} busy={sending} pending={pending} canStart={canInterview}
                 onStart={() => void interview()} onOpen={id => void interview('answer', id)} />
-            ) : tracked.length === 0 ? (
+            ) : chatId === null ? (
               <Welcome onMode={chooseMode} />
             ) : (
               <>
                 <div className="flex items-center gap-3">
-                  <h2 className="text-lg font-semibold text-slate-900">작업 현황</h2>
-                  {running ? (
-                    <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
-                      진행 중 {running}
+                  <h2 className="min-w-0 truncate text-lg font-semibold text-slate-900">{openedChat ? chatTitle(openedChat) : '대화'}</h2>
+                  {waiting ? (
+                    <span className="shrink-0 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
+                      진행 중 {waiting}
                     </span>
                   ) : null}
                 </div>
+                {chat.error ? <ErrorNotice info={chat.error} className="mt-4" /> : null}
+                {chat.loading && !chat.data ? <Spinner className="mt-6 h-5 w-5" /> : null}
                 <ul className="mt-4 space-y-3">
-                  {tracked.slice(0, 20).map((t) => (
-                    <li key={t.job.job_id}>
-                      <JobCard tracked={t} rounds={rounds} onOpenExams={onOpenExams} />
+                  {turns.map((t, i) => (
+                    <li key={t.job.job_id} ref={i === turns.length - 1 ? lastTurn : undefined}>
+                      <JobCard turn={t} rounds={rounds} onOpenExams={onOpenExams} />
                     </li>
                   ))}
                 </ul>
@@ -337,7 +411,7 @@ export function UploadPage({ course, intent, rememberedNames, tracked, onTrack, 
                 uploading={progress !== null}
                 onRound={setExamId}
                 onSubmission={setSubmissionId}
-                onAttach={() => openPicker('submission', true)}
+                onAttach={() => picker.current?.click()}
               />
             ) : null}
             {exams.error && mode === 'grader' ? <ErrorNotice info={exams.error} className="mb-2" /> : null}
@@ -348,6 +422,13 @@ export function UploadPage({ course, intent, rememberedNames, tracked, onTrack, 
                     onClick={() => void interview(action as InterviewAction)}>{label}</button>)}
               </div>
             )}
+            {mode !== 'grader' && !(interviewing && session) && selected.length ? (
+              <button type="button" onClick={() => setAddingSources(true)} className={`${chip} mb-3 flex max-w-full gap-2`}>
+                <span className="shrink-0 font-medium">선택한 자료 {selected.length}개</span>
+                <span className="truncate text-slate-500">{selected.map((f) => f.name).join(', ')}</span>
+              </button>
+            ) : null}
+            {sourceError && !addingSources ? <ErrorNotice info={sourceError} className="mb-2" /> : null}
             {sendError ? <ErrorNotice info={sendError} className="mb-2" /> : null}
 
             <div className="rounded-[28px] bg-[#f0f4f9] px-4 pb-3 pt-3 transition focus-within:bg-[#e9eef6]">
@@ -364,9 +445,6 @@ export function UploadPage({ course, intent, rememberedNames, tracked, onTrack, 
               />
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <ModeMenu mode={mode} onChange={chooseMode} />
-                <span className="shrink-0 whitespace-nowrap rounded-full bg-[#d3e3fd] px-3 py-1 text-sm font-medium text-slate-900">
-                  {MODES[mode].label}
-                </span>
                 <span
                   aria-live="polite"
                   className={`ml-auto min-w-0 shrink-[999] truncate text-xs ${enabled ? 'text-slate-500' : 'text-slate-400'}`}
@@ -397,20 +475,34 @@ export function UploadPage({ course, intent, rememberedNames, tracked, onTrack, 
         </div>
       </section>
 
-      <SourcesPanel
-        tab={tab}
-        onTab={setTab}
-        files={byKind[tab]}
-        counts={{ lecture: byKind.lecture.length, submission: byKind.submission.length }}
-        checked={checked}
-        onCheck={(id, on) => check([id], on)}
-        onCheckAll={(on) => check(byKind[tab].map((u) => u.id), on)}
-        progress={progress}
-        loading={sources.loading && !sources.data}
-        error={uploadError ?? sources.error}
-        onPick={() => openPicker(tab)}
-        onDropFiles={(files) => void addFiles(files, tab)}
+      <ChatList
+        chats={chats.data ?? []}
+        current={interviewing ? null : chatId}
+        loading={chats.loading}
+        error={chats.error}
+        disabled={sending}
+        onAddSources={() => setAddingSources(true)}
+        onOpen={openChat}
+        onNew={() => openChat(null)}
+        onDelete={(target) => void removeChat(target)}
       />
+
+      {addingSources ? (
+        <SourcesDialog
+          tab={tab}
+          onTab={setTab}
+          files={byKind[tab]}
+          counts={{ lecture: byKind.lecture.length, submission: byKind.submission.length }}
+          checked={checked}
+          onCheck={(id, on) => check([id], on)}
+          onCheckAll={(on) => check(byKind[tab].map((u) => u.id), on)}
+          progress={progress}
+          loading={sources.loading && !sources.data}
+          error={sourceError}
+          onAddFiles={(files) => void addFiles(files, tab)}
+          onClose={() => setAddingSources(false)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -419,7 +511,7 @@ function Welcome({ onMode }: { onMode: (m: Mode) => void }) {
   return (
     <div className="pt-[8vh] text-center">
       <h1 className="text-3xl font-semibold tracking-tight text-slate-900">무엇을 함께 공부할까요?</h1>
-      <p className="mt-3 text-sm text-slate-500">오른쪽에서 자료를 올리고 고른 뒤, 아래 입력창에서 작업을 요청하세요.</p>
+      <p className="mt-3 text-sm text-slate-500">자료 추가 버튼으로 자료를 고른 뒤, 아래 입력창에서 작업을 요청하세요.</p>
       <div className="mt-8 grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
         {MODE_KEYS.map((k) => (
           <button
@@ -472,7 +564,7 @@ function GradeBar({
           {rounds.length === 0 ? <option value="">{loading ? '불러오는 중…' : '출제된 시험지 없음'}</option> : null}
           {rounds.map((r) => (
             <option key={r.exam.id} value={r.exam.id}>
-              {roundLabel(r.n)}
+              {fullTitle(r)}
             </option>
           ))}
         </select>
@@ -580,16 +672,16 @@ function ModeMenu({ mode, onChange }: { mode: Mode; onChange: (m: Mode) => void 
         ref={button}
         type="button"
         onClick={() => setOpen((o) => !o)}
-        aria-label="작업 종류 선택"
+        aria-label={`모드 바꾸기, 지금은 ${MODES[mode].label}`}
+        title="같은 대화 안에서도 모드를 바꿀 수 있어요"
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
-        className={`flex h-9 w-9 items-center justify-center rounded-full text-slate-700 transition hover:bg-white ${
-          open ? 'bg-white shadow-sm' : ''
-        }`}
+        className="flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full bg-[#d3e3fd] pl-4 pr-3 text-sm font-medium text-slate-900 transition hover:bg-[#c2d7fb]"
       >
-        <svg aria-hidden viewBox="0 0 24 24" className={`h-5 w-5 transition ${open ? 'rotate-45' : ''}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-          <path d="M12 5v14M5 12h14" />
+        {MODES[mode].label}
+        <svg aria-hidden viewBox="0 0 24 24" className={`h-4 w-4 transition ${open ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="m6 9 6 6 6-6" />
         </svg>
       </button>
       {open ? (

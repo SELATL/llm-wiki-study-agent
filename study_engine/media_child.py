@@ -20,7 +20,30 @@ def limit():
     resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024**2, 32 * 1024**2))
 
 
+def macos_ocr(data):
+    """(text, lowest line confidence) from the macOS text recogniser, or None where it is not available."""
+    try:
+        import objc
+        import Vision
+        from Foundation import NSData
+    except ImportError:
+        return None
+    with objc.autorelease_pool():
+        request = Vision.VNRecognizeTextRequest.alloc().init()
+        request.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
+        request.setRecognitionLanguages_(['ko-KR', 'en-US'])
+        request.setUsesLanguageCorrection_(True)
+        handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(NSData.dataWithBytes_length_(data, len(data)), None)
+        ok, _ = handler.performRequests_error_([request], None)
+        if not ok:
+            return None
+        lines = [found[0] for o in request.results() or [] if (found := o.topCandidates_(1))]
+        return '\n'.join(str(c.string()) for c in lines), min((round(c.confidence() * 100) for c in lines), default=0)
+
+
 def ocr(data, cmd):
+    if (found := macos_ocr(data)) is not None:
+        return found
     if not cmd or not os.path.isabs(cmd):
         return '', 0
     try:
@@ -279,7 +302,7 @@ def render(data, path, images=None, header=None):
 
     def round_label():
         n = (header or {}).get('round')
-        return f'{n}회차 시험지' if n else ('샘플 시험지' if exam.get('record_type') == 'sample' else '시험지')
+        return (header or {}).get('title') or (f'{n}회차 시험지' if n else ('샘플 시험지' if exam.get('record_type') == 'sample' else '시험지'))
 
     def markdown_story(source=None, themed=False):
         """Generic Markdown layout. themed (study notes) adds green section headings with a rule between sections,

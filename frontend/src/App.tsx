@@ -5,12 +5,15 @@ import {
   fetchJob,
   getCourses,
   getSettings,
+  getRecalls,
+  readRecalls,
   RECORD_TYPE,
   setCourseArchived,
   TERMINAL_STATUSES,
   type Course,
   type NewCourse,
   type Settings,
+  type RecallInbox,
 } from './api';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar, TopBar } from './components/Shell';
@@ -22,16 +25,20 @@ import { changesData, displayName } from './lib/settings';
 import { WeaknessWiki } from './pages/WeaknessWiki';
 import { UploadPage, type UploadIntent } from './pages/UploadPage';
 import { ExamPage } from './pages/ExamPage';
+import { PlannerPage } from './pages/PlannerPage';
 
 const STORAGE_KEY = `${import.meta.env.VITE_STORAGE_NAMESPACE}:v1`;
 const DEFAULT_COURSE = '01_Sample_Course';
 const POLL_MS = 900;
 const MAX_TRACKED = 50;
+const RECALL_POLL_MS = 20_000;
 
 interface Persisted {
   /** Upload names from before the server kept them, by file id. Older saves hold them as an `uploads` list. */
   names: Record<string, string>;
   tracked: Tracked[];
+  /** The chat open in each course, by course id. A course without one shows a new chat. */
+  chats: Record<string, string>;
 }
 
 function rememberedNames(parsed: { names?: unknown; uploads?: unknown }): Record<string, string> {
@@ -52,16 +59,17 @@ function loadState(): Persisted {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as { names?: unknown; uploads?: unknown; tracked?: unknown };
+      const parsed = JSON.parse(raw) as { names?: unknown; uploads?: unknown; tracked?: unknown; chats?: unknown };
       return {
         names: rememberedNames(parsed),
         tracked: Array.isArray(parsed.tracked) ? (parsed.tracked as Tracked[]) : [],
+        chats: parsed.chats && typeof parsed.chats === 'object' ? (parsed.chats as Record<string, string>) : {},
       };
     }
   } catch {
     // Corrupt storage is ignored; the dashboard starts empty.
   }
-  return { names: {}, tracked: [] };
+  return { names: {}, tracked: [], chats: {} };
 }
 
 // The selection stays on an active course whenever one exists.
@@ -80,6 +88,9 @@ export default function App() {
   const [place, setPlace] = useState<Place>({ course: DEFAULT_COURSE, section: 'wiki' });
   // Handed to the upload page once, by the navigation that opens it.
   const [intent, setIntent] = useState<UploadIntent | undefined>();
+  // The exam a link opened. `at` makes a second click on the same link open it again.
+  const [opened, setOpened] = useState<{ id: string; at: number } | null>(null);
+  const [recalls, setRecalls] = useState<RecallInbox>({ unread: 0, items: [] });
   const [coursesError, setCoursesError] = useState<ErrorInfo | null>(null);
   const [coursesLoaded, setCoursesLoaded] = useState(false);
   const [state, setState] = useState<Persisted>(loadState);
@@ -138,6 +149,20 @@ export default function App() {
     );
   }, [dataVersion]);
 
+  // Recall exams are made without a request from this page, so the page asks for them.
+  useEffect(() => {
+    let alive = true;
+    const load = () => getRecalls().then((r) => alive && setRecalls(r), () => null);
+    void load();
+    const timer = window.setInterval(load, RECALL_POLL_MS);
+    window.addEventListener('focus', load);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', load);
+    };
+  }, [dataVersion]);
+
   // Poll every unfinished job through its Location URL until it reaches a terminal status.
   useEffect(() => {
     let alive = true;
@@ -184,7 +209,13 @@ export default function App() {
   const navigate = (to: Place, next?: UploadIntent) => {
     setPlace(to);
     setIntent(next);
+    setOpened(null);
   };
+  const openExam = (course: string, id: string) => {
+    navigate({ course, section: 'exam' });
+    setOpened({ id, at: Date.now() });
+  };
+  const recallVersion = recalls.items[0]?.exam_id ?? '';
   const go = (section: Section, next?: UploadIntent) => navigate({ course: selected, section }, next);
 
   const onCreateCourse = async (body: NewCourse) => {
@@ -204,6 +235,12 @@ export default function App() {
 
   const onTrack = (t: Tracked) => setState((s) => ({ ...s, tracked: [t, ...s.tracked].slice(0, MAX_TRACKED) }));
 
+  const onChat = (id: string | null) =>
+    setState((s) => {
+      const { [selected]: _, ...others } = s.chats;
+      return { ...s, chats: id ? { ...others, [selected]: id } : others };
+    });
+
   return (
     <div className="flex h-full bg-[#f0f4f9] text-slate-800">
       <Sidebar
@@ -216,6 +253,9 @@ export default function App() {
         onNavigate={navigate}
         onCreateCourse={onCreateCourse}
         onSetArchived={onSetArchived}
+        recalls={recalls}
+        onReadRecalls={(ids) => void readRecalls(ids).then(setRecalls, () => null)}
+        onOpenExam={openExam}
       />
       <div className="flex min-w-0 flex-1 flex-col bg-white md:my-2 md:mr-2 md:rounded-[28px]">
         <TopBar
@@ -240,6 +280,14 @@ export default function App() {
               </div>
             </div>
           ) : null}
+          {ready && at.section === 'planner' ? (
+            <PlannerPage
+              key={`${selected}:${dataVersion}`}
+              course={selected}
+              recallVersion={recallVersion}
+              onOpenExam={(id) => openExam(selected, id)}
+            />
+          ) : null}
           {ready && at.section === 'wiki' ? <WeaknessWiki key={`${selected}:${dataVersion}`} course={selected} /> : null}
           {ready && at.section === 'upload' ? (
             <UploadPage
@@ -249,12 +297,16 @@ export default function App() {
               rememberedNames={state.names}
               tracked={tracked}
               onTrack={onTrack}
+              chatId={state.chats[selected] ?? null}
+              onChat={onChat}
               onOpenExams={() => go('exam')}
             />
           ) : null}
           {ready && at.section === 'exam' ? (
             <ExamPage
-              key={`${selected}:${dataVersion}`}
+              key={`${selected}:${dataVersion}:${opened?.at ?? ''}`}
+              openId={opened?.id ?? null}
+              recallVersion={recallVersion}
               course={selected}
               courseTitle={title}
               tracked={tracked}

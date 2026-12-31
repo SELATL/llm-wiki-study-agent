@@ -18,6 +18,10 @@ const MESSAGES: Record<string, string> = {
   course_exists: '같은 ID의 과목이 이미 있습니다. 다른 과목 ID를 입력해 주세요.',
   exam_guide_invalid: '서버에 저장된 출제·채점 가이드(exam_guide.md)를 읽을 수 없습니다. 파일 인코딩(UTF-8)과 크기를 확인해 주세요.',
   file_not_found: '파일을 찾을 수 없습니다.',
+  chat_not_found: '대화를 찾을 수 없습니다. 이미 삭제됐을 수 있습니다.',
+  planner_schema_conflict: '플래너 파일(planner.md) 맨 위의 형식이 예상과 달라 열 수 없습니다. 옵시디언에서 고친 내용을 확인해 주세요.',
+  planner_week_not_found: '플래너에 없는 주차입니다. 화면을 새로 고쳐 주세요.',
+  issue_not_found: '약점 항목을 찾을 수 없습니다. 화면을 새로 고쳐 주세요.',
   job_not_found: '작업을 찾을 수 없습니다. 보존 기간(7일)이 지났을 수 있습니다.',
   wiki_schema_conflict:
     '위키 파일 형식이 예상과 달라 갱신을 중단했습니다. 수기로 작성된 내용과 위키 파일을 확인해 주세요.',

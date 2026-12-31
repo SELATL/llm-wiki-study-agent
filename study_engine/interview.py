@@ -5,7 +5,7 @@ from typing import Literal
 
 from . import backends
 from .core import Error, RECORDS, UUID, identifier, match, note, now, require
-from .pipeline import digest, esc, output, parse, referenced, valid
+from .pipeline import digest, esc, output, parse, readable, referenced, valid
 from .schemas import Visualization, Course, LectureRef, Record, Stamp, Strict, id_type, series, text
 
 Lecture = id_type('lec')
@@ -176,6 +176,16 @@ def wiki(vault, course):
     return path, raw, meta
 
 
+def weak_points(vault, course, record):
+    """The latest weak points interviews found and have not seen solved, for questions and exams to attend to."""
+    try:
+        issues = wiki(vault, course)[2]['issues']
+    except Error:
+        return []  # hand-edited out of shape: the student's note, never read as data
+    rows = [dict(goal=i['goal'], remaining=i['history'][-1]['remaining'], at=i['history'][-1]['at']) for i in issues if i['record_type'] == record and i['priority'] == 'normal']
+    return [dict(goal=r['goal'], remaining=r['remaining']) for r in sorted(rows, key=lambda r: r['at'], reverse=True)[:10]]
+
+
 def wiki_body(meta):
     lines = ['# 인터뷰 약점', '']
     for row in meta['issues']:
@@ -266,14 +276,8 @@ def materials(p, req, deadline):
             if exc.body['code'] in ('execution_timeout', 'worker_interrupted', 'runner_output_limit'):
                 raise
             rows = []
-        good, bad = [], []
-        for row in rows:
-            if (not row['text'].strip() or '\ufffd' in row['text']
-                    or (row.get('ocr_confidence') is not None and row['ocr_confidence'] < 80)):
-                bad.append(row['locator'])
-            else:
-                good.append(dict(locator=row['locator'], text=row['text']))
-        lectures.append(dict(id=i, segments=good, unreadable=bad if rows else ['all']))
+        segments, unreadable = readable(rows)
+        lectures.append(dict(id=i, segments=segments, unreadable=unreadable))
     require(any(l['segments'] for l in lectures), 'lecture_unreadable')
     return lectures, versions, paths
 

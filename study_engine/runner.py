@@ -78,7 +78,8 @@ HERE = Path(__file__).resolve().parent
 
 def attempts(s, skill, override=None):
     """The (choice, reasoning) pairs to try in order. An override is tried alone; [] means the runner's own default."""
-    route = s.routes.get(skill)
+    # Summaries follow the tutor's route unless TASK_MODELS names their own.
+    route = s.routes.get(skill) or (s.routes.get('tutor') if skill == 'memory' else None)
     reasoning = route.reasoning if route else ('medium' if skill == 'visual_review' else None)
     if override:
         return [(s.choices[override], reasoning)]

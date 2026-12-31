@@ -2,7 +2,7 @@ import { ChatMessage } from './Markdown';
 import { useEffect, useRef } from 'react';
 import { absoluteUrl, getInterviews, summaryLabels, type Interview } from '../api';
 import { useResource } from '../lib/useResource';
-import type { SourceFile } from './SourcesPanel';
+import type { SourceFile } from './SourcesDialog';
 import { ErrorNotice } from './ui';
 
 interface Props {
@@ -36,7 +36,7 @@ export function InterviewPanel({course, session, files, selected, busy, pending,
         </button>}
       </div>
       <div className="rounded-2xl bg-slate-50 px-5 py-4 text-sm leading-6 text-slate-600">
-        <p className="font-medium text-slate-900">{session?.state.scope ?? (ids.length ? '선택한 강의 전체' : '오른쪽 자료 패널에서 강의를 1~10개 선택해 줘.')}</p>
+        <p className="font-medium text-slate-900">{session?.state.scope ?? (ids.length ? '선택한 강의 전체' : '위의 자료 추가 버튼을 눌러 강의를 1~10개 선택해 줘.')}</p>
         {ids.map(id => {
           const file = files.find(f => f.id === id);
           return <div key={id}>{file?.download_url ?

@@ -18,7 +18,7 @@ def test_seeded_exam_lists_its_feedback(client):
     c, _ = client
     seed = next(e for e in sample_exams(c) if e['id'] == SEED_EXAM)
     assert seed == {
-        'id': SEED_EXAM, 'record_type': 'sample', 'created_at': '2026-01-01T00:00:00Z', 'question_count': 1, 'total_possible': 2,
+        'id': SEED_EXAM, 'record_type': 'sample', 'created_at': '2026-01-01T00:00:00Z', 'question_count': 1, 'total_possible': 2, 'recall': None,
         'download_url': f'{FILES}/02_Exams/sample/{SEED_EXAM}.md',
         'feedbacks': [{'id': SEED_FB, 'submission_id': SUB, 'created_at': '2026-01-01T00:00:00Z', 'status': 'graded', 'total_awarded': 1,
                        'total_possible': 2, 'download_url': f'{FILES}/04_Feedback/sample/{SEED_FB}.md'}],

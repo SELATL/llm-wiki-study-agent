@@ -11,6 +11,8 @@ from .core import Error, KINDS, MEDIA, RECORDS, ROLES, UUID, course_path, note, 
 
 logger = logging.getLogger(__name__)
 LOG = '00_System/weakness_log.md'
+# Shown beside an entry's status when the student changed how much to review it.
+WANTED = dict(high=' · 복습 상', medium='', low=' · 복습 하')
 MARK = ('<!-- engine:begin -->', '<!-- engine:end -->')
 
 
@@ -53,6 +55,24 @@ def unique(rows, key):
     return len(values) == len(set(values))
 
 
+# Recognised lecture text below this confidence is noise. A graded submission keeps media_child's stricter check.
+OCR_FLOOR = 30
+# Characters of a chat sent along with its next request, well inside the runner's 1 MiB input limit.
+CONVERSATION_MAX = 100_000
+
+
+def readable(rows):
+    """(usable segments, locators of the pages that could not be read) from extracted rows."""
+    good, bad = [], []
+    for row in rows:
+        if (not row['text'].strip() or '\ufffd' in row['text']
+                or (row.get('ocr_confidence') is not None and row['ocr_confidence'] < OCR_FLOOR)):
+            bad.append(row['locator'])
+        else:
+            good.append(dict(locator=row['locator'], text=row['text']))
+    return good, bad if rows else ['all']
+
+
 def referenced(ref, segments):
     return any(ref['locator'] == s['locator'] and ' '.join(ref['quote'].split()) in ' '.join(s['text'].split()) for s in segments)
 
@@ -76,6 +96,7 @@ def logkey(e):
 class Pipeline:
     def __init__(self, settings, vault):
         self.s, self.v = settings, vault
+        self.extracted = {}
 
     def commit(self, jid, result, updates):
         if not updates:
@@ -160,8 +181,16 @@ class Pipeline:
         for e, url in self.listed(course, 'exam'):
             total = sum(c['points'] for q in e['questions'] for c in q['criteria'])
             exams.append(dict(id=e['id'], record_type=e['record_type'], created_at=e['created_at'], question_count=len(e['questions']), total_possible=total,
-                              download_url=url, feedbacks=feedbacks.get((e['record_type'], e['id']), [])))
+                              download_url=url, recall=e['recall'], feedbacks=feedbacks.get((e['record_type'], e['id']), [])))
         return dict(exams=exams)
+
+    def name(self, course, exam):
+        """What the dashboard calls an exam: a recall by its title, any other by its place among the course's exams of the same record type."""
+        if exam['recall']:
+            from .planner import title
+            return dict(title=title(exam['recall']))
+        rounds = [e['id'] for e, _ in self.listed(course, 'exam') if e['record_type'] == exam['record_type'] and not e['recall']]
+        return dict(round=rounds.index(exam['id']) + 1)
 
     def sources(self, course):
         # Read-only view of the course's lecture and submission files; like listed, a bad entry is skipped and logged.
@@ -237,8 +266,60 @@ class Pipeline:
                             # A ledger/wiki reference without a valid stored feedback is a wiki conflict, not a missing course.
                             raise Error('wiki_schema_conflict', 409) from None
                     subs.add(cache[key])
-                answer[k].append(dict(**row, count=len(row['feedback_ids']), distinct_submission_count=len(subs), is_recurring=k == 'recurring_mistakes' and len(subs) >= 2))
+                answer[k].append(dict(**row, count=len(row['feedback_ids']), distinct_submission_count=len(subs), is_recurring=k == 'recurring_mistakes' and len(subs) >= 2 or bool(row['chats']) and len(row['chats']) + len(subs) >= 2))
         return answer
+
+    def render_wiki(self, course, snap):
+        """The file updates that store a changed snapshot."""
+        ledger = snap['log'][2]['entries']
+        stats = self.stats(course, snap)
+        updates = []
+        for k, (path, old, meta, lines) in snap.items():
+            if k != 'log':
+                meta['issues'].sort(key=lambda r: (r['record_type'], r['issue_id']))
+            rendered = []
+            for rtype, label in [('sample', '샘플 · 가상 기록'), ('live', '실기록')]:
+                rendered += [f'## {label}', '']
+                if k == 'log':
+                    rows = [e for e in ledger if e['record_type'] == rtype]
+                    if rows:
+                        rendered += ['| 과목 | 분류 | 항목 | 피드백 | 문항 | 관측 시각 (UTC) |', '|---|---|---|---|---|---|']
+                        for e in rows:
+                            rendered.append(f"| `{e['course']}` | `{e['kind']}` | `{e['issue_id']}` | [[{e['course']}/04_Feedback/{rtype}/{e['feedback_id']}\\|피드백]] | `{', '.join(e['question_ids'])}` | `{e['observed_at']}` |")
+                    else:
+                        rendered.append('관측 없음.')
+                else:
+                    rows = [r for r in stats[k] if r['record_type'] == rtype]
+                    if rows:
+                        rendered += ['| 항목 | 상태 | 관측 상태 | 근거 |', '|---|---|---|---|']
+                        for row in rows:
+                            seen = row['distinct_submission_count'] + len(row['chats'])
+                            state = '반복' if row['is_recurring'] else '단일 관측' if seen == 1 else '미관측' if not seen else '복수 관측'
+                            links = ', '.join(f'[[{course}/04_Feedback/{rtype}/{i}\\|피드백]]' for i in row['feedback_ids'])
+                            links = ', '.join(filter(None, [links, *(f"[[{course}/08_Chats/{rtype}/{c['chat_id']}\\|대화]] “{esc(c['quote'])}”" for c in row['chats'])]))
+                            chats = f", 대화 {len(row['chats'])}건" if row['chats'] else ''
+                            rendered.append(f"| `{row['issue_id']}` — {esc(row['title'])} | {row['status']}{WANTED[row['priority']]} | {state} (피드백 {row['count']}건, 제출 {row['distinct_submission_count']}건{chats}) | {links} |")
+                    else:
+                        rendered.append('등록된 항목 없음.')
+                rendered.append('')
+            a, b = (lines.index(mark) for mark in MARK)
+            data = note(meta, '\n'.join(lines[:a+1] + rendered[:-1] + lines[b:]))
+            if data != old:
+                updates.append((path, old, data))
+        return updates
+
+    def prioritize(self, course, record, issue_id, priority):
+        """Stores how much the student wants one weakness reviewed."""
+        with self.worker.lock:
+            self.recover()
+            snap = self.snapshot(course)
+            row = next((r for k in KINDS for r in snap[k][2]['issues'] if (r['record_type'], r['issue_id']) == (record, issue_id)), None)
+            require(row, 'issue_not_found', 404)
+            if row['priority'] != priority:
+                row['priority'] = priority
+                for path, old, data in self.render_wiki(course, snap):
+                    self.v.write(path, data, previous=old)
+            return dict(issue_id=issue_id, record_type=record, priority=priority)
 
     def check_execution(self, deadline):
         require(time.monotonic() < deadline, 'execution_timeout')
@@ -281,45 +362,64 @@ class Pipeline:
                         row['status'] = 'open'
                     break
             else:
-                snap[kind][2]['issues'].append(dict(issue_id=key, title=issue['title'], record_type=record, origin='curator', status='open', notes='', feedback_ids=[feedback_id]))
+                snap[kind][2]['issues'].append(dict(issue_id=key, title=issue['title'], record_type=record, origin='curator', status='open', notes='', feedback_ids=[feedback_id], chats=[], priority='medium'))
         ledger.extend(new)
         ledger.sort(key=logkey)
-        stats = self.stats(course, snap)
-        updates = []
-        for k, (path, old, meta, lines) in snap.items():
-            if k != 'log':
-                meta['issues'].sort(key=lambda r: (r['record_type'], r['issue_id']))
-            rendered = []
-            for rtype, label in [('sample', '샘플 · 가상 기록'), ('live', '실기록')]:
-                rendered += [f'## {label}', '']
-                if k == 'log':
-                    rows = [e for e in ledger if e['record_type'] == rtype]
-                    if rows:
-                        rendered += ['| 과목 | 분류 | 항목 | 피드백 | 문항 | 관측 시각 (UTC) |', '|---|---|---|---|---|---|']
-                        for e in rows:
-                            rendered.append(f"| `{e['course']}` | `{e['kind']}` | `{e['issue_id']}` | [[{e['course']}/04_Feedback/{rtype}/{e['feedback_id']}\\|피드백]] | `{', '.join(e['question_ids'])}` | `{e['observed_at']}` |")
-                    else:
-                        rendered.append('관측 없음.')
-                else:
-                    rows = [r for r in stats[k] if r['record_type'] == rtype]
-                    if rows:
-                        rendered += ['| 항목 | 상태 | 관측 상태 | 피드백 |', '|---|---|---|---|']
-                        for row in rows:
-                            state = '반복' if row['is_recurring'] else '단일 관측' if row['distinct_submission_count'] == 1 else '미관측' if not row['count'] else '복수 관측'
-                            links = ', '.join(f'[[{course}/04_Feedback/{rtype}/{i}\\|피드백]]' for i in row['feedback_ids'])
-                            rendered.append(f"| `{row['issue_id']}` — {esc(row['title'])} | {row['status']} | {state} (피드백 {row['count']}건, 제출 {row['distinct_submission_count']}건) | {links} |")
-                    else:
-                        rendered.append('등록된 항목 없음.')
-                rendered.append('')
-            a, b = (lines.index(mark) for mark in MARK)
-            data = note(meta, '\n'.join(lines[:a+1] + rendered[:-1] + lines[b:]))
-            if data != old:
-                updates.append((path, old, data))
         self.check_execution(deadline)
-        return self.commit(jid, output(assets, True), updates)
+        return self.commit(jid, output(assets, True), self.render_wiki(course, snap))
 
     def extract(self, path, raw, deadline):
-        return runner.media(self.s, self.worker.stop, 'extract', path.rsplit('.', 1)[-1], raw, deadline)
+        # Recognising a picture-only PDF takes seconds, and every question about it needs the same text.
+        key = (path.rsplit('.', 1)[-1], digest(raw))
+        if key not in self.extracted:
+            result = runner.media(self.s, self.worker.stop, 'extract', key[0], raw, deadline)
+            if not all(row['text'].strip() for row in result['segments']):
+                return result
+            if len(self.extracted) >= 64:
+                self.extracted.pop(next(iter(self.extracted)))
+            self.extracted[key] = result
+        return self.extracted[key]
+
+    def conversation(self, jid, course, record):
+        """The latest earlier requests of this job's chat. Read when the job runs, so a request sent while
+        the previous one was still running sees its result."""
+        return self.recall(self.worker.chat_of(jid), course, record, 10)
+
+    def recall(self, chat, course, record, limit=1000):
+        """A chat's finished requests with what each produced, oldest first. The oldest are left out
+        beyond CONVERSATION_MAX characters, as is a result whose file is gone or no longer readable."""
+        turns, room = [], CONVERSATION_MAX
+        for req, job in self.worker.answered(chat, limit):
+            try:
+                turn = dict(skill=req['skill'], prompt=req.get('prompt', '')) | self.produced(course, record, req, job['result'])
+            except Error:
+                continue
+            room -= len(json.dumps(turn, ensure_ascii=False))
+            if room < 0:
+                break
+            turns.insert(0, turn)
+        return turns
+
+    def produced(self, course, record, req, result):
+        """What a finished chat request made, as a later request of the chat sees it."""
+        def questions(exam):
+            return [dict(id=q['id'], prompt=q['prompt'], criteria=q['criteria']) for q in exam['questions']]
+
+        if req['skill'] == 'tutor':
+            return dict(answer=visualization.IMAGE.sub(r'[그림: \1]', result['answer']))
+        made = result['artifacts'][0]['id']
+        with self.worker.lock:
+            if req['skill'] == 'notes':
+                _, raw = self.v.find(course, record, made, 'note')
+                return dict(note=raw.decode('utf-8', 'replace').partition('\n---\n')[2].strip())
+            exam_id = made if req['skill'] == 'examiner' else req['exam_id']
+            _, exam = self.stored(course, record, exam_id, 'exam')
+            seen = dict(exam=self.name(course, exam) | dict(questions=questions(exam)))
+            if req['skill'] == 'grader':
+                _, fb = self.stored(course, record, made, 'fb')
+                seen['feedback'] = {k: fb[k] for k in ('status', 'total_awarded', 'total_possible', 'review_reasons')} | dict(
+                    items=[dict(question_id=i['question_id'], student_answer=[r['quote'] for r in i['answer_refs']], awards=i['awards'], comment=i['comment']) for i in fb['items']])
+            return seen
 
     def lectures(self, course, record, ids, deadline):
         result, paths = [], {}
@@ -331,10 +431,17 @@ class Pipeline:
                 if e.body['code'] in ('execution_timeout', 'worker_interrupted', 'runner_output_limit'):
                     raise
                 raise Error('lecture_unreadable') from None
-            require(not x['uncertain'], 'lecture_unreadable')
-            result.append(dict(id=i, segments=[{k: row[k] for k in ('locator', 'text')} for row in x['segments']]))
+            segments, unreadable = readable(x['segments'])
+            require(segments, 'lecture_unreadable')
+            result.append(dict(id=i, segments=segments, unreadable=unreadable))
             paths[i] = path
         return result, paths
+
+    @staticmethod
+    def skipped(lectures):
+        """A line for the student when some lecture pages could not be read, else nothing."""
+        pages = [f"강의 {n}: {', '.join(l['unreadable'])}" for n, l in enumerate(lectures, 1) if l['unreadable']]
+        return ['글자를 읽지 못해 제외한 쪽이 있습니다. ' + ' / '.join(pages)] if pages else []
 
     @staticmethod
     def check_questions(questions, lectures, allowed=None):
@@ -374,11 +481,17 @@ class Pipeline:
             if skill == 'wiki_curator':
                 self.check_execution(deadline)
                 return self.curation(jid, course, record, req['feedback_id'], deadline)
-            if skill != 'interviewer':
+            if skill not in ('interviewer', 'memory'):
                 stats = self.stats(course, self.snapshot(course))
             guide = {}
+            if skill in ('tutor', 'examiner', 'notes') and record == 'live':
+                from .memory import profile
+                guide = dict(profile=profile(self.v, course))
+            if skill in ('tutor', 'examiner'):
+                from .interview import weak_points
+                guide['interview_weaknesses'] = weak_points(self.v, course, record)
             if skill in ('examiner', 'grader') and (text := self.v.exam_guide(course)).strip():
-                guide = dict(course_guide=text)
+                guide['course_guide'] = text
         # Set by ask() only when a routed model answered; a result without a model call carries no answered_by.
         answered = {}
 
@@ -387,6 +500,9 @@ class Pipeline:
             if answered_by:
                 answered['answered_by'] = answered_by
             return out
+        if skill == 'memory':
+            from .memory import execute
+            return execute(self, jid, req, deadline, ask, answered)
         if skill == 'interviewer':
             from .interview import execute
             return execute(self, jid, req, deadline, ask, answered)
@@ -395,31 +511,43 @@ class Pipeline:
             for path in req.get('attachment_paths', []):
                 with self.worker.lock:
                     raw = self.v.read(f'{course}/{path}')
-                payload = self.extract(path, raw, deadline)
-                require(not payload['uncertain'], 'attachment_unreadable')
-                attachments.append(dict(segments=payload['segments']))
-            issues = [dict(kind=k, issue_id=r['issue_id'], title=r['title']) for k in KINDS for r in stats[k] if r['record_type'] == record and r['status'] == 'open']
-            response = valid(m.TutorOut, ask({'attachments': attachments, 'open_issues': issues}))
+                segments, unreadable = readable(self.extract(path, raw, deadline)['segments'])
+                attachments.append(dict(segments=segments, unreadable=unreadable))
+            require(not attachments or any(a['segments'] for a in attachments), 'attachment_unreadable')
+            issues = [dict(kind=k, issue_id=r['issue_id'], title=r['title'], priority=r['priority']) for k in KINDS for r in stats[k] if r['record_type'] == record and r['status'] == 'open']
+            response = valid(m.TutorOut, ask({'conversation': self.conversation(jid, course, record), 'attachments': attachments, 'open_issues': issues}))
             answer = visualization.chat(self, course, response['answer'], response['visualizations'], deadline)
             return output(answer=answer, **answered)
         new_id = req['output_id']
         meta = dict(schema_version=1, id=new_id, course=course, record_type=record, created_at=now())
         label = '[샘플 · 가상] ' if record == 'sample' else ''
         if skill == 'examiner':
-            lectures, paths = self.lectures(course, record, req['lecture_ids'], deadline)
-            prior = [(k, r) for k in ('misconceptions', 'recurring_mistakes') for r in stats[k] if r['record_type'] == record and r['status'] == 'open']
-            prior.sort(key=lambda x: (0 if x[0] == 'misconceptions' else 1 if x[1]['is_recurring'] else 2, -x[1]['distinct_submission_count'], x[1]['issue_id']))
-            priority = [dict(kind=k, issue_id=r['issue_id'], title=r['title']) for k, r in prior[:10]]
-            questions = valid(m.ExamOut, ask(dict(lectures=lectures, priority_issues=priority)))['questions']
+            prior = [(k, r) for k in ('misconceptions', 'recurring_mistakes', 'unknowns') for r in stats[k] if r['record_type'] == record and r['status'] == 'open']
+            prior.sort(key=lambda x: (x[1]['priority'] != 'high', 0 if x[0] == 'misconceptions' else 1 if x[1]['is_recurring'] else 2, -x[1]['distinct_submission_count'] - len(x[1]['chats']), x[1]['issue_id']))
+            # What the student rated low still comes up now and then: one of them, when the others leave room.
+            prior = ([x for x in prior if x[1]['priority'] != 'low'] + [x for x in prior if x[1]['priority'] == 'low'][:1])[:10]
+            priority = [dict(kind=k, issue_id=r['issue_id'], title=r['title'], priority=r['priority']) for k, r in prior]
+            recall = req.get('recall')
+            if recall:
+                from . import planner
+                guide['recall'] = planner.brief(self, course, recall)
+                lectures, paths = planner.lectures(self, course, [r for _, r in prior if r['priority'] != 'low'], guide['recall']['progress'], deadline)
+                req = req | dict(lecture_ids=[l['id'] for l in lectures])
+            else:
+                lectures, paths = self.lectures(course, record, req['lecture_ids'], deadline)
+            given = dict(lectures=lectures, priority_issues=priority, conversation=self.conversation(jid, course, record))
+            questions = valid(m.ExamOut, ask(given))['questions']
             self.check_questions(questions, lectures, {i['issue_id'] for i in priority})
             questions, images, warnings, review_status = visualization.exam(
                 self, req, questions,
-                lambda feedback: valid(m.ExamOut, ask(dict(lectures=lectures, priority_issues=priority, previous_questions=questions, visual_review_feedback=feedback), deadline - 4))['questions'],
+                lambda feedback: valid(m.ExamOut, ask(given | dict(previous_questions=questions, visual_review_feedback=feedback), deadline - 4))['questions'],
                 lambda qs: self.check_questions(qs, lectures, {i['issue_id'] for i in priority}), deadline)
             answered.update(visual_review=review_status, visualization_warnings=warnings)
             meta.update(lecture_ids=req['lecture_ids'], questions=questions)
-            body = [f'# {label}시험']
-            body.extend(warnings)
+            if recall:
+                meta.update(recall=recall)
+            body = [f'# {label}{esc(planner.title(recall)) if recall else "시험"}']
+            body.extend(self.skipped(lectures) + warnings)
             for q in questions:
                 # Two trailing spaces keep the prompt's own line breaks, such as one line per sub-question.
                 body.extend(['', f"## {q['id']}", '  \n'.join(esc(line) for line in q['prompt'].splitlines() if line.strip())])
@@ -431,13 +559,13 @@ class Pipeline:
             kind, folder, status = 'exam', '02_Exams', None
         elif skill == 'notes':
             lectures, paths = self.lectures(course, record, req['lecture_ids'], deadline)
-            made = valid(m.NotesOut, ask(dict(lectures=lectures)))
+            made = valid(m.NotesOut, ask(dict(lectures=lectures, conversation=self.conversation(jid, course, record))))
             segments = {l['id']: l['segments'] for l in lectures}
             problems = [dict(at=f'source_refs.{j}', why='quote_not_in_lecture') for j, r in enumerate(made['source_refs']) if not referenced(r, segments.get(r['lecture_id'], ()))]
             if problems:
                 raise Error('runner_output_invalid', details=dict(problems=problems[:10]), rejected=made)
             meta.update(lecture_ids=req['lecture_ids'], title=made['title'], source_refs=made['source_refs'])
-            body = [f"# {label}{esc(made['title'])}", '', safe_markdown(made['markdown']), '', '## 근거']
+            body = [f"# {label}{esc(made['title'])}", '', *self.skipped(lectures), '', safe_markdown(made['markdown']), '', '## 근거']
             body.extend(f"- [[{course}/{paths[r['lecture_id']].removesuffix('.md')}|강의]] ({r['locator']}): {esc(r['quote'])}" for r in made['source_refs'])
             kind, folder, status = 'note', ROLES['note'], None
         else:
