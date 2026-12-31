@@ -44,7 +44,7 @@ const withDirect = (direct) => {
   return s;
 };
 
-const pressed = (html) => [...html.matchAll(/aria-pressed="true"[^>]*>([^<]*)</g)].map((m) => m[1]);
+const pressed = (html) => [...html.matchAll(/aria-pressed="true"[^>]*>(?:<span[^>]*>)?([^<]*)</g)].map((m) => m[1]);
 const button = (html, label) => {
   const m = html.match(new RegExp(`<button[^>]*>${label}</button>`));
   assert.ok(m, `button ${label} rendered`);
@@ -82,16 +82,19 @@ export const modal = (props) => renderToStaticMarkup(<SettingsModal saved={null}
   // Rendering: fresh clone.
   let html = ui.form(fresh());
   assert.match(html, /처음 오셨군요/);
-  assert.match(html, /체험용 fixture 응답으로 동작 중/);
-  assert.deepEqual(pressed(html), [], 'no backend preselected on fixture');
-  assert.ok(disabled(html, '연결 테스트'), 'test needs a chosen backend');
+  assert.match(html, /체험용 응답으로 동작 중/);
+  assert.deepEqual(pressed(html), [], 'no method preselected on fixture');
+  assert.ok(disabled(html, '연결 테스트'), 'test needs a chosen method');
   assert.ok(disabled(html, '저장'), 'nothing to save yet');
   assert.ok(!disabled(html, '기본 체험 폴더 사용'));
   assert.ok(disabled(html, '경로 확인'), 'path check needs a path');
   assert.match(html, /\/abs\/project\/workspace_vault/);
-  for (const label of ['Direct API', 'Claude Code', 'Codex CLI', 'Hermes', '프로필', '워크스페이스 이름', '프로필 이름 \\(선택\\)', '사진 업로드', '기본으로 복원', '옵시디언 볼트 \\(LLM Wiki\\)']) {
+  for (const label of ['API 키', '구독 로그인', '학교 AI 게이트웨이', '프로필', '워크스페이스 이름', '프로필 이름 \\(선택\\)', '사진 업로드', '기본으로 복원', '옵시디언 볼트 \\(LLM Wiki\\)']) {
     assert.match(html, new RegExp(label));
   }
+
+  assert.equal([...html.matchAll(/aria-pressed=/g)].length, 3, 'three ways to connect');
+  assert.doesNotMatch(html, /Hermes/i);
 
   assert.match(html, /src="\/avatar.svg"/);
   assert.ok(disabled(html, '기본으로 복원'));
@@ -104,27 +107,28 @@ export const modal = (props) => renderToStaticMarkup(<SettingsModal saved={null}
   // Rendering: the owner's .env setup is shown as is, without onboarding.
   html = ui.form(owner());
   assert.doesNotMatch(html, /처음 오셨군요/);
-  assert.deepEqual(pressed(html), ['Hermes']);
-  assert.match(html, /적용 중: Hermes · 서버 \.env/);
-  assert.match(html, /감지됨/);
-  assert.match(html, /HERMES_CMD/);
+  assert.deepEqual(pressed(html), []);
+  assert.match(html, /적용 중: 직접 지정한 연결 · 서버 \.env/);
+  assert.match(html, /HERMES_CMD로 동작 중/);
   assert.match(html, /적용 중: \/abs\/vault · 준비됨/);
-  assert.ok(!disabled(html, '연결 테스트'));
   assert.doesNotMatch(html, /type="password"/);
 
   // Rendering: a stored key shows only its mask, never fills the input.
   html = ui.form(withDirect({ has_api_key: true, api_key_masked: 'sk-...1234' }));
-  assert.deepEqual(pressed(html), ['Direct API']);
+  assert.deepEqual(pressed(html), ['API 키']);
+  assert.match(html, /적용 중: API 키 \(OpenAI\)/);
   assert.match(html, /설정됨/);
   assert.match(html, /sk-\.\.\.1234/);
   assert.match(html, /<input id="settings-api-key" type="password" autoComplete="off"[^>]*value=""/);
   assert.match(html, /비워 두면 저장된 키를 유지합니다/);
   assert.ok(button(html, '키 삭제'));
-  assert.doesNotMatch(html, /Base URL<input/, 'base URL only for OpenAI compatible');
+  assert.doesNotMatch(html, /게이트웨이 주소/, 'address only for a gateway');
+  assert.doesNotMatch(html, /<option[^>]*>[^<]*호환/);
 
   html = ui.form(withDirect({ provider: 'openai_compatible', base_url: 'http://127.0.0.1:11434/v1' }));
-  assert.match(html, /Base URL<input/);
-  assert.match(html, /placeholder="예: http:\/\/127\.0\.0\.1:11434\/v1"/);
+  assert.deepEqual(pressed(html), ['학교 AI 게이트웨이']);
+  assert.match(html, /게이트웨이 주소<input/);
+  assert.match(html, /placeholder="예: https:\/\/ai\.example\.ac\.kr\/v1"/);
   assert.match(html, /OpenRouter/);
   assert.doesNotMatch(html, /키 삭제/, 'no delete without a stored key');
 
@@ -134,8 +138,12 @@ export const modal = (props) => renderToStaticMarkup(<SettingsModal saved={null}
     s.llm.backend = backend;
     return ui.form(s);
   };
-  assert.match(cli('claude_cli'), /<code class="font-mono">claude<\/code> CLI<span[^>]*>설치되지 않음/);
-  assert.match(cli('codex_cli'), /<code class="font-mono">codex<\/code> CLI<span[^>]*>감지됨/);
+  assert.deepEqual(pressed(cli('claude_cli')), ['구독 로그인', 'Claude']);
+  assert.match(cli('claude_cli'), /설치되지 않음/);
+  assert.match(cli('claude_cli'), /claude auth login/);
+  assert.deepEqual(pressed(cli('codex_cli')), ['구독 로그인', 'Codex']);
+  assert.match(cli('codex_cli'), />설치됨</);
+  assert.match(cli('codex_cli'), /codex login/);
 
   const broken = owner();
   broken.config_error = true;
@@ -161,6 +169,18 @@ export const modal = (props) => renderToStaticMarkup(<SettingsModal saved={null}
   const stored = withDirect({ has_api_key: true, api_key_masked: 'sk-...1234' });
   assert.ok(!('api_key' in ui.llmOf(ui.draftFrom(stored)).direct), 'empty key field keeps the stored key');
   assert.equal(ui.patchFrom(stored, draft(stored, { clearKey: true })).llm.direct.api_key, '', 'delete sends ""');
+
+  // Switching methods: a key and model stay with the service they were entered for.
+  const keyed = withDirect({ has_api_key: true, api_key_masked: 'sk-...1234', model: 'gpt-4o-mini' });
+  const pick = (d, method) => ({ ...d, ...ui.pickMethod(keyed, d, method) });
+  const start = ui.draftFrom(keyed);
+  const gateway = pick({ ...start, apiKey: FAKE_KEY }, 'gateway');
+  assert.deepEqual([ui.methodOf(gateway), gateway.provider, gateway.directModel, gateway.apiKey], ['gateway', 'openai_compatible', '', '']);
+  assert.ok(ui.keepsKey(keyed, start) && !ui.keepsKey(keyed, gateway));
+  assert.deepEqual(pick(gateway, 'api'), start, 'going back restores what is saved');
+  assert.deepEqual(pick(gateway, 'login'), { ...start, backend: 'codex_cli' }, 'login leaves the saved service alone and picks the installed CLI');
+  assert.equal(ui.draftFrom(owner()).backend, null, 'a command from .env is none of the three');
+  assert.deepEqual(ui.patchFrom(owner(), draft(owner(), { appName: 'X' })).llm, undefined, 'and saving a name does not replace it');
 
   // Profile names do not replace the workspace name.
   assert.equal(ui.displayName(null), 'Build Name');

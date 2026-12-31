@@ -71,6 +71,17 @@ def test_key_is_masked_and_file_stays_0600(tmp_path):
     assert [p.name for p in stored(tmp_path).parent.iterdir() if p.name.startswith('.user_config')] == []
 
 
+
+def test_a_stored_key_is_not_carried_to_another_service(tmp_path):
+    with app(tmp_path) as c:
+        c.put('/api/settings', json=direct(api_key=KEY))
+        moved = dict(llm=dict(backend='direct', direct=dict(provider='openai_compatible', base_url='https://ai.example.ac.kr/v1', model='m')))
+        assert c.put('/api/settings', json=moved).json()['llm']['direct']['has_api_key'] is False
+        assert KEY not in stored(tmp_path).read_text()
+        moved['llm']['direct'] |= dict(provider='anthropic', api_key=KEY)
+        assert c.put('/api/settings', json=moved).json()['llm']['direct']['has_api_key'] is True
+
+
 @pytest.mark.parametrize('key, masked', [(KEY, 'sk-...1234'), ('short-key9', '...y9'), ('abc', '...'), (None, None)])
 def test_mask(key, masked):
     assert user_config.mask(key) == masked

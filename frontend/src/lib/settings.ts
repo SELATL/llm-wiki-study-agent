@@ -1,11 +1,14 @@
-import type { ChosenBackend, LlmPatch, Provider, Settings, SettingsPatch } from '../api';
+import type { LlmPatch, Provider, Settings, SettingsPatch } from '../api';
+
+/** The three ways to connect an AI. A gateway is the direct backend with its own address. */
+export type Method = 'api' | 'login' | 'gateway';
 
 /** The settings form. The API key lives only here until it is sent. */
 export interface Draft {
   appName: string;
   workspaceName: string;
-  /** null while the server runs on the fixture fallback and nothing is chosen yet. */
-  backend: ChosenBackend | null;
+  /** null while none of the three methods is chosen: the server runs on trial replies or on a command from its .env. */
+  backend: 'direct' | 'claude_cli' | 'codex_cli' | null;
   provider: Provider;
   baseUrl: string;
   directModel: string;
@@ -22,7 +25,7 @@ export function draftFrom(s: Settings): Draft {
   return {
     appName: s.branding.app_name ?? '',
     workspaceName: s.branding.workspace_name ?? '',
-    backend: s.llm.backend === 'fixture' ? null : s.llm.backend,
+    backend: s.llm.backend === 'fixture' || s.llm.backend === 'hermes' ? null : s.llm.backend,
     provider: s.llm.direct.provider,
     baseUrl: s.llm.direct.base_url ?? '',
     directModel: s.llm.direct.model ?? '',
@@ -32,6 +35,40 @@ export function draftFrom(s: Settings): Draft {
     codexModel: s.llm.codex_cli.model ?? '',
     vaultPath: s.vault.path ?? '',
   };
+}
+
+export function methodOf(d: Draft): Method | null {
+  if (d.backend === null) return null;
+  if (d.backend !== 'direct') return 'login';
+  return d.provider === 'openai_compatible' ? 'gateway' : 'api';
+}
+
+/** Another service has its own models and key, so nothing typed or stored for the last one carries over. */
+export function pickProvider(saved: Settings, provider: Provider): Partial<Draft> {
+  const { direct } = saved.llm;
+  return { provider, directModel: (provider === direct.provider && direct.model) || '', apiKey: '', clearKey: false };
+}
+
+export function pickMethod(saved: Settings, d: Draft, method: Method): Partial<Draft> {
+  if (methodOf(d) === method) return {};
+  if (method === 'login') {
+    const stored = saved.llm.backend;
+    const found = !saved.detected.claude && saved.detected.codex ? 'codex_cli' : 'claude_cli';
+    // The other methods' fields go back to what is saved, so a key kept for later is not dropped.
+    return {
+      backend: stored === 'claude_cli' || stored === 'codex_cli' ? stored : found,
+      baseUrl: saved.llm.direct.base_url ?? '',
+      ...pickProvider(saved, saved.llm.direct.provider),
+    };
+  }
+  const stored = saved.llm.direct.provider;
+  const provider = method === 'gateway' ? 'openai_compatible' : stored === 'openai_compatible' ? 'openai' : stored;
+  return { backend: 'direct', ...(provider === d.provider ? {} : pickProvider(saved, provider)) };
+}
+
+/** Whether the stored key belongs to the chosen service. The server drops it on a save for another one. */
+export function keepsKey(saved: Settings, d: Draft): boolean {
+  return saved.llm.direct.has_api_key && saved.llm.direct.provider === d.provider;
 }
 
 const text = (v: string) => v.trim() || null;

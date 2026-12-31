@@ -270,7 +270,7 @@ CLI 백엔드는 각 CLI의 자체 로그인(`HOME`)으로 인증하며 이 앱�
 
 ### `PUT /api/settings`
 
-본문은 저장 형식의 일부 `{"branding"?, "llm"?, "vault_path"?}`이며 보낸 필드만 바뀐다. 빈 문자열은 `null`(미설정)과 같다. `llm.direct.api_key`는 생략하면 유지, `""`이면 삭제, 문자열이면 교체한다. `llm.backend: null`이나 `vault_path: null`은 `.env` 설정으로 되돌린다.
+본문은 저장 형식의 일부 `{"branding"?, "llm"?, "vault_path"?}`이며 보낸 필드만 바뀐다. 빈 문자열은 `null`(미설정)과 같다. `llm.direct.api_key`는 생략하면 유지하되 `provider`가 바뀌면 삭제하고(다른 서비스로 키가 가지 않게), `""`이면 삭제, 문자열이면 교체한다. `llm.backend: null`이나 `vault_path: null`은 `.env` 설정으로 되돌린다.
 
 ```json
 {"llm":{"backend":"direct","direct":{"provider":"openai_compatible","base_url":"https://gateway.example/v1","model":"model-name","api_key":"sk-..."}}}

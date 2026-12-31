@@ -626,7 +626,7 @@ export interface Settings extends AvatarProfile {
 
 export interface LlmPatch {
   backend: ChosenBackend;
-  /** api_key omitted keeps the stored key, "" clears it. */
+  /** api_key omitted keeps the stored key while the provider stays the same, "" clears it. */
   direct: { provider: Provider; base_url: string | null; model: string | null; api_key?: string };
   claude_cli: { model: string | null };
   codex_cli: { model: string | null };

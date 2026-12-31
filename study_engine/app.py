@@ -450,10 +450,10 @@ def create_app(settings=None):
 
     TEST_HINTS = {
         'model_unavailable': '모델을 쓸 수 없습니다. 크레딧·로그인 상태와 모델 이름을 확인하세요.',
-        'runner_failed': '연결하지 못했습니다. API 키, Base URL, CLI 설치·로그인 상태를 확인하세요.',
+        'runner_failed': '연결하지 못했습니다. API 키, 게이트웨이 주소, Claude·Codex 설치와 로그인 상태를 확인하세요.',
         'runner_output_invalid': '응답은 왔지만 형식이 맞지 않습니다. 다른 모델을 골라 보세요.',
         'execution_timeout': '30초 안에 응답이 없습니다. 네트워크나 모델 상태를 확인하세요.',
-        'not_configured': '선택한 백엔드에 필요한 설정(API 키, 모델 이름, CLI 설치)이 비어 있습니다.',
+        'not_configured': '선택한 방법에 필요한 설정이 비어 있습니다. API 키, 모델 이름, Claude·Codex 설치를 확인하세요.',
     }
 
     def test_llm(data):
