@@ -121,14 +121,20 @@ export interface Job {
   error: ErrorBody | null;
 }
 
+export type Priority = 'high' | 'medium' | 'low';
+
 export interface WikiIssue {
   issue_id: string;
   title: string;
   record_type: RecordType;
-  origin: 'phase1' | 'curator';
+  origin: 'phase1' | 'curator' | 'chat';
+  /** How much the student wants it reviewed. */
+  priority: Priority;
   status: 'open' | 'resolved';
   notes: string;
   feedback_ids: string[];
+  /** The chats that showed it, each with the student's own words. */
+  chats: { chat_id: string; signal: 'wrong_claim' | 'said_confused' | 'asked_again'; quote: string; observed_at: string }[];
   count: number;
   distinct_submission_count: number;
   is_recurring: boolean;
@@ -154,6 +160,8 @@ export interface ExamFeedback {
   download_url: string;
 }
 
+export type RecallStage = 3 | 7 | 30;
+
 export interface CourseExam {
   id: string;
   record_type: RecordType;
@@ -161,8 +169,39 @@ export interface CourseExam {
   question_count: number;
   total_possible: number;
   download_url: string;
+  /** Set on an exam the planner made by itself. */
+  recall: { week: number; stage: RecallStage; studied_on: string } | null;
   /** Oldest first. */
   feedbacks: ExamFeedback[];
+}
+
+/** One saved conversation of a course. */
+export interface Chat {
+  id: string;
+  record_type: RecordType;
+  /** Its first request's text; empty when that request had none. */
+  title: string;
+  /** The first request's skill, which names a chat without a title. */
+  skill: Skill;
+  turns: number;
+  running: boolean;
+  updated_at: string;
+}
+
+/** One request of a chat, with its job. */
+export interface Turn {
+  job: Job;
+  prompt: string | null;
+  /** Set for grading only. */
+  exam_id: string | null;
+  /** The lectures and answers the request was sent with. */
+  source_ids: string[];
+}
+
+export interface ChatDetail {
+  id: string;
+  /** Oldest first. */
+  turns: Turn[];
 }
 
 export type JobRequest =
@@ -304,6 +343,82 @@ export async function getWiki(course: string): Promise<WikiSnapshot> {
   return (await res.json()) as WikiSnapshot;
 }
 
+export async function setPriority(course: string, issueId: string, priority: Priority): Promise<void> {
+  await send(absoluteUrl(`/api/courses/${encodeURIComponent(course)}/wiki/${encodeURIComponent(issueId)}`), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ record_type: RECORD_TYPE, priority }),
+  });
+}
+
+export type WeekStatus = 'planned' | 'in_progress' | 'done';
+
+export interface Recall {
+  stage: RecallStage;
+  due_on: string;
+  /** passed: never made, because its day was over when the week was finished or a later stage was due as well. */
+  state: 'scheduled' | 'due' | 'making' | 'ready' | 'retrying' | 'failed' | 'no_lecture' | 'passed';
+  exam_id: string | null;
+}
+
+export interface PlannerWeek {
+  week: number;
+  progress: string;
+  difficulty: Priority | null;
+  studied_on: string | null;
+  status: WeekStatus;
+  recalls: Recall[];
+}
+
+export interface Planner {
+  /** Null until the student chooses a number of weeks. */
+  weeks: number | null;
+  rows: PlannerWeek[];
+}
+
+export type WeekChange = Partial<Pick<PlannerWeek, 'progress' | 'difficulty' | 'studied_on' | 'status'>>;
+
+async function planner(course: string, method: 'GET' | 'PUT' | 'PATCH', path = '', body?: object): Promise<Planner> {
+  const res = await send(absoluteUrl(`/api/courses/${encodeURIComponent(course)}/planner${path}`), {
+    method,
+    ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+  });
+  return (await res.json()) as Planner;
+}
+
+export const getPlanner = (course: string) => planner(course, 'GET');
+export const setPlannerWeeks = (course: string, weeks: number) => planner(course, 'PUT', '', { weeks });
+export const changeWeek = (course: string, week: number, change: WeekChange) => planner(course, 'PATCH', `/${week}`, change);
+
+export interface RecallNotice {
+  exam_id: string;
+  course: string;
+  course_title: string;
+  week: number;
+  stage: RecallStage;
+  created_at: string;
+  read: boolean;
+}
+
+export interface RecallInbox {
+  unread: number;
+  /** Newest first. */
+  items: RecallNotice[];
+}
+
+export async function getRecalls(): Promise<RecallInbox> {
+  return (await (await send(absoluteUrl('/api/recalls'))).json()) as RecallInbox;
+}
+
+export async function readRecalls(examIds: string[]): Promise<RecallInbox> {
+  const res = await send(absoluteUrl('/api/recalls/read'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ exam_ids: examIds }),
+  });
+  return (await res.json()) as RecallInbox;
+}
+
 /** Every exam of the course, both record types, oldest first. */
 export async function getExams(course: string): Promise<CourseExam[]> {
   const res = await send(absoluteUrl(`/api/courses/${encodeURIComponent(course)}/exams`));
@@ -314,6 +429,25 @@ export async function getExams(course: string): Promise<CourseExam[]> {
 export async function getSources(course: string): Promise<Source[]> {
   const res = await send(absoluteUrl(`/api/courses/${encodeURIComponent(course)}/sources`));
   return ((await res.json()) as { sources: Source[] }).sources;
+}
+
+function chatsUrl(course: string, id = ''): string {
+  return absoluteUrl(`/api/courses/${encodeURIComponent(course)}/chats${id && `/${encodeURIComponent(id)}`}`);
+}
+
+/** The course's live chats, most recently used first. */
+export async function getChats(course: string): Promise<Chat[]> {
+  const res = await send(chatsUrl(course));
+  return ((await res.json()) as { chats: Chat[] }).chats.filter((c) => c.record_type === RECORD_TYPE);
+}
+
+export async function getChat(course: string, id: string): Promise<ChatDetail> {
+  const res = await send(chatsUrl(course, id));
+  return (await res.json()) as ChatDetail;
+}
+
+export async function deleteChat(course: string, id: string): Promise<void> {
+  await send(chatsUrl(course, id), { method: 'DELETE' });
 }
 
 export async function getModels(): Promise<ModelCatalog> {
@@ -340,19 +474,22 @@ export async function uploadFile(
   return (await res.json()) as Upload;
 }
 
-/** Submits a job and returns the Location the server gave for polling. */
-export async function createJob(req: JobRequest): Promise<{ job: Job; location: string }> {
+/** Submits a job to a chat, or to a new one when `chat` is null, and returns the Location the server gave for polling. */
+export async function createJob(
+  req: JobRequest,
+  chat: string | null,
+): Promise<{ job: Job & { chat_id: string }; location: string }> {
   const res = await send(absoluteUrl('/api/jobs'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...req, record_type: RECORD_TYPE }),
+    body: JSON.stringify({ ...req, record_type: RECORD_TYPE, chat_id: chat ?? 'new' }),
   });
   const location = res.headers.get('Location');
   if (!location) {
     throw new ApiError(res.status, 'missing_location', '작업 위치(Location)를 받지 못했습니다.');
   }
   return {
-    job: (await res.json()) as Job,
+    job: (await res.json()) as Job & { chat_id: string },
     location: new URL(location, API_BASE).toString(),
   };
 }
@@ -489,7 +626,7 @@ export interface Settings extends AvatarProfile {
 
 export interface LlmPatch {
   backend: ChosenBackend;
-  /** api_key omitted keeps the stored key, "" clears it. */
+  /** api_key omitted keeps the stored key while the provider stays the same, "" clears it. */
   direct: { provider: Provider; base_url: string | null; model: string | null; api_key?: string };
   claude_cli: { model: string | null };
   codex_cli: { model: string | null };

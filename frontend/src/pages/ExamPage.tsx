@@ -8,6 +8,7 @@ import { WeaknessPanel } from '../components/WeaknessPanel';
 import {
   formatDateTime,
   formatTime,
+  fullTitle,
   liveRounds,
   ROUND_STATUS,
   roundLabel,
@@ -29,23 +30,27 @@ interface Props {
   tracked: Tracked[];
   onUpload: (intent?: UploadIntent) => void;
   onWiki: () => void;
+  /** The exam to show first; the newest one otherwise. */
+  openId: string | null;
+  /** Changes when a recall exam was made, so the list is read again. */
+  recallVersion: string;
 }
 
-export function ExamPage({ course, courseTitle, tracked, onUpload, onWiki }: Props) {
+export function ExamPage({ course, courseTitle, tracked, onUpload, onWiki, openId, recallVersion }: Props) {
   const running = (t: Tracked) => !TERMINAL_STATUSES.includes(t.job.status);
   // Finishing an examiner or grader job changes the exam list and the wiki, so it refetches both.
   const finished = tracked
     .filter((t) => (t.job.skill === 'examiner' || t.job.skill === 'grader') && t.job.status === 'succeeded')
     .map((t) => t.job.job_id)
     .join(',');
-  const exams = useResource(course, () => getExams(course), finished);
+  const exams = useResource(course, () => getExams(course), `${finished}|${recallVersion}`);
   const wiki = useResource(course, () => getWiki(course), finished);
 
   const rounds = useMemo(() => liveRounds(exams.data ?? []), [exams.data]);
   const drafting = tracked.filter((t) => t.job.skill === 'examiner' && running(t)).length;
   const grading = new Set(tracked.flatMap((t) => (t.job.skill === 'grader' && running(t) && t.examId ? [t.examId] : [])));
 
-  const [pickedId, setPickedId] = useState<string | null>(null);
+  const [pickedId, setPickedId] = useState<string | null>(openId);
   const round = rounds.find((r) => r.exam.id === pickedId) ?? rounds.at(-1) ?? null;
 
   const empty = exams.data !== null && rounds.length === 0 && drafting === 0;
@@ -57,8 +62,8 @@ export function ExamPage({ course, courseTitle, tracked, onUpload, onWiki }: Pro
           <h1 className="text-3xl font-semibold tracking-tight text-slate-900">시험지 &amp; 분석</h1>
           <p className="mt-2 text-sm text-slate-500">
             {rounds.length
-              ? `${rounds.length}개 회차 · 회차를 고르면 시험지, 채점 결과, 약점 분석을 함께 볼 수 있어요.`
-              : '출제한 시험지가 회차별로 쌓입니다.'}
+              ? `시험지 ${rounds.length}개 · 하나를 고르면 시험지, 채점 결과, 약점 분석을 함께 볼 수 있어요.`
+              : '출제한 시험지와 플래너의 액티브 리콜 시험지가 쌓입니다.'}
           </p>
         </div>
         {exams.loading ? <Spinner /> : null}
@@ -78,7 +83,7 @@ export function ExamPage({ course, courseTitle, tracked, onUpload, onWiki }: Pro
 
       {rounds.length || drafting ? (
         <div className="mt-8 grid gap-6 lg:grid-cols-[14rem_minmax(0,1fr)]">
-          <nav aria-label="회차 목록" className="lg:sticky lg:top-0 lg:self-start">
+          <nav aria-label="시험지 목록" className="lg:sticky lg:top-0 lg:self-start">
             <ol className="flex gap-2 overflow-x-auto pb-1 lg:max-h-[calc(100vh-12rem)] lg:flex-col lg:overflow-y-auto">
               {rounds.map((r) => (
                 <li key={r.exam.id} className="shrink-0">
@@ -96,7 +101,7 @@ export function ExamPage({ course, courseTitle, tracked, onUpload, onWiki }: Pro
                   className="shrink-0 rounded-2xl border border-dashed border-slate-300 px-4 py-3 text-sm text-slate-500"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold">{roundLabel(rounds.length + i + 1)}</span>
+                    <span className="font-semibold">{roundLabel(rounds.filter((r) => !r.exam.recall).length + i + 1)}</span>
                     <Spinner />
                   </div>
                   <div className="mt-1 text-xs">출제 중…</div>
@@ -113,7 +118,7 @@ export function ExamPage({ course, courseTitle, tracked, onUpload, onWiki }: Pro
               courseTitle={courseTitle}
               grading={grading.has(round.exam.id)}
               wiki={wiki}
-              onSubmit={() => onUpload({ examId: round.exam.id, label: roundLabel(round.n) })}
+              onSubmit={() => onUpload({ examId: round.exam.id, label: fullTitle(round) })}
               onWiki={onWiki}
             />
           ) : (
@@ -153,11 +158,12 @@ function RoundItem({
     >
       <div className="flex items-center justify-between gap-2">
         <span className={`text-sm text-slate-900 ${selected ? 'font-semibold' : 'font-medium'}`}>
-          {roundLabel(round.n)}
+          {round.title}
         </span>
         <Badge tone={status.tone}>{status.label}</Badge>
       </div>
       <div className="mt-1 text-xs text-slate-500">
+        {round.exam.recall ? `${round.exam.recall.week}주차 · ` : ''}
         {formatDateTime(round.exam.created_at)} · {round.exam.question_count}문항
       </div>
     </button>
@@ -165,7 +171,7 @@ function RoundItem({
 }
 
 function RoundDetail({
-  round: { n, exam },
+  round,
   course,
   courseTitle,
   grading,
@@ -181,6 +187,7 @@ function RoundDetail({
   onSubmit: () => void;
   onWiki: () => void;
 }) {
+  const { title, exam } = round;
   const examDoc = useText(exam.download_url);
   const parsedExam = useMemo(() => (examDoc.data === null ? null : parseExam(examDoc.data)), [examDoc.data]);
 
@@ -197,7 +204,7 @@ function RoundDetail({
     setPdfBusy(true);
     setPdfError(null);
     try {
-      await downloadPdf(exam.download_url, `${courseTitle}_${n}회차_시험지.pdf`);
+      await downloadPdf(exam.download_url, `${courseTitle}_${fullTitle(round).replace(/[<>]/g, '').replaceAll(' ', '_')}.pdf`);
     } catch (e) {
       setPdfError(toErrorInfo(e));
     } finally {
@@ -208,8 +215,9 @@ function RoundDetail({
   return (
     <div className="min-w-0 space-y-6">
       <header>
-        <h2 className="text-2xl font-semibold tracking-tight text-slate-900">{roundLabel(n)}</h2>
+        <h2 className="text-2xl font-semibold tracking-tight text-slate-900">{title}</h2>
         <p className="mt-1 text-sm text-slate-500">
+          {exam.recall ? `${exam.recall.week}주차 복습 · ` : ''}
           {formatDateTime(exam.created_at)} · {exam.question_count}문항 · {exam.total_possible}점 만점
         </p>
         <p className="mt-0.5 font-mono text-[10px] text-slate-400">{exam.id}</p>

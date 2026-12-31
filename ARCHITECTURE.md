@@ -12,6 +12,9 @@
 |---|---|
 | `00_System/courses.yml` | 읽기 전용 과목 레지스트리. `schema_version: 1`, `courses: [{id: string, title: string}]`; `id`는 `[A-Za-z0-9][A-Za-z0-9_-]{0,47}`, 중복 금지 |
 | `00_System/weakness_log.md` | wiki_curator의 과목 간 누적 뷰 |
+| `<과목>/planner.md` | 주차별 진도·난이도·공부한 날짜·상태(`Planner`). 액티브 리콜 일정은 여기서 계산하고, 만든 기록과 읽음 여부는 런타임 DB의 `recalls` 표에 둔다. 표 바깥의 글은 앱이 바꾸지 않는다 |
+| `00_System/learning_profile.md`, `<과목>/learning_profile.md` | 실기록 대화에서 배운 학습 프로필(공통 설명 방식, 과목별 이해). 학생이 직접 고치는 노트다. 앱은 자신이 쓴 그대로인 줄만 바꾸고, 지워진 줄은 다시 쓰지 않는다 |
+| `<과목>/08_Chats/live/chat-<uuid>.md` | 대화 정리 노트. 학생이 고친 노트는 덮어쓰지 않는다 |
 | `{course}/01_Lectures/{record_type}/lec-{uuid}.{ext}` | 업로드가 생성한 원본 강의 자료 |
 | `{course}/02_Exams/{record_type}/exam-{uuid}.md` | examiner의 출제 결과 |
 | `{course}/03_Submissions/{record_type}/sub-{uuid}.{ext}` | 업로드가 생성한 원본 답안 |
@@ -60,11 +63,11 @@
 
 **권위 데이터는 피드백 MD, 약점 로그 내 관측 원장, 위키의 사람이 관리하는 필드다.** 중복 방지나 초기 항목 보존을 프로젝트 로컬 DB에만 의존하지 않는다.
 
-- 위키 frontmatter: `schema_version: 1`, `course`, `kind`, `issues: WikiIssue[]`. `WikiIssue`: `issue_id`, `title: string`, `record_type`, `origin: phase1 | curator`, `status: open | resolved`, `notes: string`(최대 4,000자), `feedback_ids: string[]`(정렬된 고유 목록). `count`는 저장하지 않고 목록 길이로 산출한다. 키는 `(course, record_type, kind, issue_id)`다. 동일 `(course, record_type, issue_id)`의 분류 재사용은 금지한다.
+- 위키 frontmatter: `schema_version: 1`, `course`, `kind`, `issues: WikiIssue[]`. `WikiIssue`: `issue_id`, `title: string`, `record_type`, `origin: phase1 | curator | chat`, `status: open | resolved`, `notes: string`(최대 4,000자), `feedback_ids: string[]`(정렬된 고유 목록), `chats: ChatSighting[]`(없으면 빈 목록; `chat_id`, `signal: wrong_claim | said_confused | asked_again`, 학생 원문 `quote`, `observed_at`; 한 대화는 항목당 한 번), `priority: high | medium | low`(학생이 정하는 복습 필요도, 없으면 `medium`; 앱이 스스로 바꾸지 않는다). `count`는 저장하지 않고 목록 길이로 산출한다. 키는 `(course, record_type, kind, issue_id)`다. 동일 `(course, record_type, issue_id)`의 분류 재사용은 금지한다.
 - 전역 로그 frontmatter: `schema_version: 1`, `entries: LogEntry[]`; `LogEntry`는 `course`, `record_type`, `kind`, `issue_id`, `feedback_id`, `question_ids: string[]`, `observed_at: string`(피드백 생성 시각). 키는 `(course, record_type, feedback_id, kind, issue_id)`다. 동일 피드백이 같은 항목을 여러 문제에서 관측하면 한 행에 정렬·중복 제거한 문제 ID를 넣는다. `manual_review_required`는 누적 거절(`feedback_not_final`); 자동 채점 여부와 Job 성공 여부는 별개다.
 - curator는 저장된 정식 피드백의 관측을 코드로 검증하고 병합한다(모델 불필요). 같은 ID·같은 정규화 관측은 변경 없음, 같은 ID의 관측 변경은 `curation_conflict`로 거절(기존 기여분 유지). `resolved` 항목에 같은 키의 새 관측이 병합되면 `status`를 `open`으로 자동 복귀한다. 참조 피드백 파일이 없거나 유효하지 않으면 `wiki_schema_conflict`(409)로 중단한다. 관측이 없는 피드백은 빈 병합으로 처리한다. 저장된 피드백은 불변이며 리뷰 후 재평가가 필요하면 별도 새 피드백을 생성한다. 하나의 업로드로 재채점된 서로 다른 피드백이 있다면 반복 판정에 같은 `submission_id`를 한 번만 사용한다.
 - Phase 1 항목은 관측이 없어도 남긴다. 같은 키는 기존 `title/origin/status/notes`를 우선하고 `feedback_ids`에만 관측을 반영한다. 미리 존재하는 미지원 스키마 또는 지정 영역 밖 내용이 있으면 암묵 마이그레이션/삭제 없이 `wiki_schema_conflict`로 중단한다. 본문은 한 쌍의 `<!-- engine:begin -->` / `<!-- engine:end -->` 안만 치환하며 외부 수기 내용은 그대로 둔다. frontmatter의 수기 필드는 관리 블록 재렌더링에도 유지한다.
-- 정렬은 UTF-8 로케일과 무관하게 문자열 오름차순: 위키 `(record_type, issue_id)`, 로그는 원장 키 순서, 각 ID는 사전순. 동일 입력과 수기 내용에 대해 LF/YAML 필드 순서/Markdown 표·링크가 동일해야 한다. 시각은 피드백 원본만 사용하고 렌더 시각이나 무작위 값은 쓰지 않는다. 관측 0건은 미관측, 1개 제출에서 관측은 단일 관측, 서로 다른 2개 이상 제출에서 관측된 `recurring_mistakes`만 반복으로 표시한다. `sample`과 `live`는 별도로 렌더링·집계한다.
+- 정렬은 UTF-8 로케일과 무관하게 문자열 오름차순: 위키 `(record_type, issue_id)`, 로그는 원장 키 순서, 각 ID는 사전순. 동일 입력과 수기 내용에 대해 LF/YAML 필드 순서/Markdown 표·링크가 동일해야 한다. 시각은 피드백 원본만 사용하고 렌더 시각이나 무작위 값은 쓰지 않는다. 관측 0건은 미관측, 1개 제출에서 관측은 단일 관측, 서로 다른 2개 이상 제출에서 관측된 `recurring_mistakes`, 또는 대화가 포함된 서로 다른 근거(제출·대화)가 2개 이상인 항목을 반복으로 표시한다. `sample`과 `live`는 별도로 렌더링·집계한다.
 - 위키 세 파일과 전역 로그는 단일 작성자와 전역 잠금 아래 갱신한다. 프로젝트 런타임 DB에 파일별 이전/목표 해시와 새 본문을 intent로 먼저 저장, 각 파일을 같은 디렉터리의 예약 임시 파일로 원자 교체한 후 intent 완료를 기록한다. 장애 후 잠금 안에서 이전 해시인 파일만 전진 복구하고, 목표 해시인 파일은 건너뛴다. 제3의 해시(동시 수기 수정)는 덮지 않고 `wiki_recovery_conflict`로 차단한다. 파일/위키 읽기는 해당 잠금과 복구 상태를 확인한다. 임시 파일은 해당 트랜잭션만 생성·정리하고 볼트에 장기 런타임 상태를 두지 않는다. 외부 Obsidian에서 파일 여러 개를 읽을 때의 원자성은 보장하지 않는다.
 
 ## 3. 서비스 구조와 단계 책임
@@ -72,7 +75,7 @@
 `Routes → upload/job/course services → 검증된 볼트 I/O + 프로젝트 SQLite + runner/PDF adapters`. FastAPI 라우트는 경로/JSON 스키마, 자원 코드, 상태를 처리한다. 추출기와 runner는 입력을 받아 결과를 반환할 뿐 볼트 주소나 쓰기 권한을 받지 않는다. 역할별 프롬프트는 프로젝트에 고정하며 API에서 시스템 지시나 스킬을 선택할 수 없다.
 
 - **examiner:** 같은 `record_type`의 `open` 오개념/반복 실수 항목을 먼저 선별한다. 오개념 → 반복 인정 실수 → 실수 후보 순, 각 그룹은 고유 제출 관측 수 내림차순·`issue_id` 오름차순으로 상위 10개를 제공한다. 목록은 출제 순서의 신호이지 사실 출처가 아니다. 문제와 루브릭은 선택된 강의만 근거로 삼고, 항목이 강의로 뒷받침되지 않으면 건너뛴다. 비어 있으면 강의의 핵심 개념으로 출제한다. 모든 문항에 강의 근거가 필요하다.
-- **grader:** 시험 루브릭과 원 강의, 선택한 답안만 읽는다. TXT/MD는 UTF-8 줄 단위, PDF는 텍스트 추출 우선·텍스트가 없는 페이지는 페이지별 OCR, JPG/JPEG/PNG는 OCR로 처리한다. 권장 어댑터: PyMuPDF(텍스트/래스터), Pillow(이미지 검증), Tesseract `kor+eng`(OCR). 빈 추출, 실패, 유효 토큰 신뢰도 80/100 미만 또는 인용 불일치가 채점에 영향을 줄 수 있으면 `manual_review_required`로 남기고 추측하지 않는다. OCR 기능 부재 시 답안은 검토 사유를 기록하고, 강의가 충분히 추출되지 않으면 `lecture_unreadable`로 실패한다. 신뢰도는 판독 보증이 아니며 사람이 원본을 확인할 수 있게 위치와 참조를 표시한다.
+- **grader:** 시험 루브릭과 원 강의, 선택한 답안만 읽는다. TXT/MD는 UTF-8 줄 단위, PDF는 텍스트 추출 우선·텍스트가 없는 페이지는 페이지별 OCR, JPG/JPEG/PNG는 OCR로 처리한다. 권장 어댑터: PyMuPDF(텍스트/래스터), Pillow(이미지 검증), macOS Vision(OCR), 그 밖의 환경은 Tesseract `kor+eng`. 강의는 읽지 못한 쪽만 빼고 쓰며 신뢰도 기준은 30/100이다. 답안은 빈 추출, 실패, 유효 토큰 신뢰도 80/100 미만 또는 인용 불일치가 채점에 영향을 줄 수 있으면 `manual_review_required`로 남기고 추측하지 않는다. OCR 기능 부재 시 답안은 검토 사유를 기록하고, 강의에서 읽을 수 있는 쪽이 하나도 없으면 `lecture_unreadable`로 실패한다. 신뢰도는 판독 보증이 아니며 사람이 원본을 확인할 수 있게 위치와 참조를 표시한다.
 - **wiki_curator:** 저장된 피드백 ID만 입력으로 받아 정규화된 관측을 §2.3대로 반영한다. 약점 ID/분류·위키 경로는 검증된 구조로만 처리한다. 모델 명령 실행이나 자유 경로 편집은 없다.
 - 파서/OCR/PDF와 runner의 CPU·메모리·입출력은 제한된 실행 단위에 격리한다. Unicode·수식·표 등 자동 판독이 불충분한 케이스를 정답으로 보정하지 않는다. 업로드 및 출력 처리에 사용자 문자열을 셸, 경로, HTML, PDF 마크업으로 직접 보간하지 않는다.
 
@@ -88,7 +91,7 @@
 | `POST /api/jobs` | 202, `Location: /api/jobs/{job_id}`와 생성된 Job JSON. 모든 요청에 `skill`, `course`, `record_type`; 선택 `prompt: string`(최대 2,000자, examiner/grader만; 데이터). examiner 필수 `lecture_ids: string[]`(1–10), grader 필수 `exam_id`, `submission_id`, wiki_curator 필수 `feedback_id`. tutor는 `prompt` 필수, 안전하게 읽을 수 있는 과목 상대 `attachment_paths`(최대 10개) 선택이며 읽기 전용 답변을 반환한다. examiner/grader도 ID 대신(또는 정확히 일치 확인과 함께) 과목 상대 `attachment_paths`로 같은 자료를 가리킬 수 있다. 경로는 해당 모드에서 허용된 디렉터리 및 파일명 문법만 수용하고 같은 과목·기록 유형·자료 ID로 재검증한다. `mode`는 `skill`의 요청 별칭으로 수용한다(동시 제공 시 같은 값). 서로 다른 단계의 필드와 모델 옵션은 거절한다. |
 | `GET /api/jobs/{job_id}` | 200 Job JSON, 실패/타임아웃도 조회 자체는 200. `job_id`는 `job-{uuid}`. |
 | `GET /api/courses/{course}/files/{path:path}` | `path`는 **과목 상대** 허용 파일 경로. `.md` 원본 200 `text/markdown; charset=utf-8`, `.pdf` 원본 200 `application/pdf`; `.md?format=pdf`에서만 PDF 변환. `.pdf?format=pdf`는 원본. 외 경로/포맷 조합은 거절. 전역 로그, 설정, TXT·이미지는 이 API에서 반환하지 않는다. |
-| `GET /api/courses/{course}/wiki` | 200 `{"schema_version":1,"course":"01_Sample_Course","unknowns":[],"misconceptions":[],"recurring_mistakes":[]}`. 각 배열의 행은 `WikiIssue` + `count: int`, `distinct_submission_count: int`, `is_recurring: boolean`(`kind`가 recurring_mistakes이며 고유 제출 ≥2일 때만 참). 위키와 동일 스냅샷, 동일 정렬. |
+| `GET /api/courses/{course}/wiki` | 200 `{"schema_version":1,"course":"01_Sample_Course","unknowns":[],"misconceptions":[],"recurring_mistakes":[]}`. 각 배열의 행은 `WikiIssue` + `count: int`, `distinct_submission_count: int`, `is_recurring: boolean`(`kind`가 recurring_mistakes이며 고유 제출 ≥2이거나, `chats`가 있고 고유 제출과 대화의 합 ≥2일 때 참). 위키와 동일 스냅샷, 동일 정렬. |
 
 Job JSON: `job_id`, `skill`, `course`, `record_type`, `status: queued | running | succeeded | failed | timed_out`, `created_at`, `started_at: string|null`, `finished_at: string|null`, `result: object|null`, `error: object|null`(공통 오류의 내부 객체). 성공할 때만 `result`가 있다. `result`는 `artifacts: Artifact[]`, `changed: boolean`, `grading_status: graded | manual_review_required | null`. `Artifact`는 `kind: exam | feedback | wiki | weakness_log | note`, `id: string|null`, `scope: course | vault`, `path: string`(scope 기준 상대), `media_type: text/markdown`, `download_url: string|null`(전역 로그는 null). curator의 `artifacts`는 위키 세 파일과 로그, 반복 큐레이션 시 `changed: false`; exam/feedback 성공은 생성 MD 한 건 및 `changed: true`. tutor는 `answer: string`(검증된 일반 텍스트), 빈 artifacts와 `changed: false`를 반환한다. 하나의 예:
 
@@ -96,7 +99,7 @@ Job JSON: `job_id`, `skill`, `course`, `record_type`, `status: queued | running 
 {"skill":"grader","course":"01_Sample_Course","record_type":"sample","exam_id":"exam-10000000-0000-4000-8000-000000000002","submission_id":"sub-10000000-0000-4000-8000-000000000003"}
 ```
 
-고정 Job 출력 ID는 enqueue 시 예약한다. `queued → running → succeeded/failed/timed_out`만 허용하며 worker 재시작 시 오래된 `running`을 먼저 대조한다. 정상 커밋(예약 ID 대상·완료 해시) 확인 시 성공 복구, 미완료 intent는 복구 우선, 그 외 `worker_interrupted`로 실패하고 외부 모델을 자동 재실행하지 않는다. SQLite에 Job 상태와 파일 쓰기 intent를 보관하고 DB와 볼트의 락을 공유하는 **단일 앱 인스턴스, 단일 Uvicorn worker**를 배포 계약으로 둔다. 작업자 동시성 기본 1, 대기열 16(실행 중 별도), 큐 대기 한도 300초, 실행 한도 120초, 종료 유예 5초. 수락·정원 검사는 같은 DB 트랜잭션으로 처리한다. 큐 만료 및 실행 초과는 `timed_out`에 `queue_timeout`/`execution_timeout`; 이미 시작한 볼트 커밋은 모델 타임아웃으로 취소하지 않고 완료 또는 복구한다. 종료 시 신규 작업을 받지 않고 자식 프로세스 그룹을 TERM→KILL 후 회수하며 프로젝트 임시 디렉터리를 정리한다. 터미널 Job은 기본 7일 후 DB에서 정리하되 미복구 intent와 볼트 기록은 삭제하지 않는다.
+고정 Job 출력 ID는 enqueue 시 예약한다. `queued → running → succeeded/failed/timed_out`만 허용하며 worker 재시작 시 오래된 `running`을 먼저 대조한다. 정상 커밋(예약 ID 대상·완료 해시) 확인 시 성공 복구, 미완료 intent는 복구 우선, 그 외 `worker_interrupted`로 실패하고 외부 모델을 자동 재실행하지 않는다. SQLite에 Job 상태와 파일 쓰기 intent를 보관하고 DB와 볼트의 락을 공유하는 **단일 앱 인스턴스, 단일 Uvicorn worker**를 배포 계약으로 둔다. 작업자 동시성 기본 1, 대기열 16(실행 중 별도), 큐 대기 한도 360초, 실행 한도 300초, 종료 유예 5초. 수락·정원 검사는 같은 DB 트랜잭션으로 처리한다. 큐 만료 및 실행 초과는 `timed_out`에 `queue_timeout`/`execution_timeout`; 이미 시작한 볼트 커밋은 모델 타임아웃으로 취소하지 않고 완료 또는 복구한다. 종료 시 신규 작업을 받지 않고 자식 프로세스 그룹을 TERM→KILL 후 회수하며 프로젝트 임시 디렉터리를 정리한다. 터미널 Job은 기본 7일 후 DB에서 정리하되 대화에 속한 Job, 미복구 intent와 볼트 기록은 삭제하지 않는다.
 
 ## 5. 입력, 파일, 모델 신뢰 경계
 

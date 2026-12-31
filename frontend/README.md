@@ -30,8 +30,9 @@ PDF 다운로드(`?format=pdf`)는 서버에 한국어 글꼴이 설정되어 �
 ## 화면
 
 - **약점 위키**: `open`/`resolved` 전환, 오개념·반복 오답·미이해 요약, 목록의 `count`, `distinct_submission_count`, `is_recurring` 배지. `record_type`별로 필터한다.
-- **자료 업로드**: 강의/제출 구분, 드래그 앤 드롭 또는 선택. 확장자에 맞는 MIME(`application/pdf`, `image/jpeg`, `image/png`, `text/plain`, `text/markdown`)으로 전송한다. 강의 선택 후 `examiner`(강의 1–10개), `grader`(exam_id·submission_id), `tutor`(질문 필수) 작업을 요청한다.
-- **작업 현황**: 요청 응답의 `Location` 헤더로 0.9초 간격 폴링한다(`queued` → `running` → `succeeded`/`failed`/`timed_out`). 작업 목록은 새로고침 후에도 `localStorage`에 남아 폴링을 이어 간다.
+- **학습**: 오른쪽 대화 목록에서 새 대화를 열거나 이전 대화를 이어 간다. 대화는 서버에 저장되고, 열어 둔 대화만 `localStorage`에 기억한다. 대화를 열면 마지막 요청에 쓴 자료가 다시 선택된다.
+- **자료 추가**: 팝업에서 강의/제출을 구분해 파일을 올리고(드래그 앤 드롭 또는 선택) 요청에 쓸 자료를 고른다. 확장자에 맞는 MIME(`application/pdf`, `image/jpeg`, `image/png`, `text/plain`, `text/markdown`)으로 전송한다.
+- **진행 중인 작업**: 열린 대화를 0.9초 간격으로 다시 읽는다. 시험지 화면용 작업은 `Location` 헤더로 폴링하며 `localStorage`에 남는다.
 - **시험 출제**: 시험지 Markdown 미리보기, `?format=pdf` 다운로드. 채점 결과는 피드백 파일의 frontmatter를 파싱해 문항별 배점, 답안 인용, 강의 근거, 오개념 태그, `manual_review_required` 배지와 검토 사유를 표시한다.
 
 ## 오류 표시

@@ -18,6 +18,11 @@
 | GET | `/api/models` | 200 | `{"choices":[...],"defaults":{...}}` (아래 모델 선택) |
 | GET | `/api/courses/{course}/files/{path}` | 200 | `.md` → `text/markdown; charset=utf-8`; `.pdf` 또는 `.md?format=pdf` → `application/pdf` |
 | GET | `/api/courses/{course}/wiki` | 200 | `WikiSnapshot` |
+| PATCH | `/api/courses/{course}/wiki/{issue_id}` | 200 | `{"issue_id":"…","record_type":"live","priority":"high"}` |
+| GET·PUT | `/api/courses/{course}/planner` | 200 | `{"weeks":15,"rows":[...]}` (아래 플래너; 설정 전에는 `weeks`가 `null`) |
+| PATCH | `/api/courses/{course}/planner/{week}` | 200 | 위와 같은 플래너 전체 |
+| GET | `/api/recalls` | 200 | `{"unread":1,"items":[...]}` (액티브 리콜 알림, 최신순 50개) |
+| POST | `/api/recalls/read` | 200 | 위와 같은 알림 |
 | GET | `/api/courses/{course}/exams` | 200 | `{"exams":[...]}` (아래 시험 목록, 회차 순) |
 | GET | `/api/courses/{course}/sources` | 200 | `{"sources":[...]}` (아래 자료 목록, 오래된 순) |
 | GET | `/api/settings` | 200 | `Settings` (아래 설정과 온보딩. 볼트가 준비되지 않아도 동작) |
@@ -28,6 +33,9 @@
 | POST | `/api/settings/test-llm` | 200 | `{"ok":true,"backend":"direct","latency_ms":812}` 또는 `{"ok":false,...}` |
 | POST | `/api/settings/vault/validate` | 200 | `VaultCheck` |
 | POST | `/api/settings/vault/init` | 200 | `{"path","created","existing","validate"}` |
+| GET | `/api/courses/{course}/chats` | 200 | `{"chats":[...]}` (아래 대화, 최근 사용 순) |
+| GET | `/api/courses/{course}/chats/{chat_id}` | 200 | `{"id":"chat-…","turns":[...]}` (오래된 순) |
+| DELETE | `/api/courses/{course}/chats/{chat_id}` | 204 | 본문 없음 |
 
 ## 과목 관리
 
@@ -99,8 +107,29 @@
 - examiner: 강의 ID 1–10개 또는 강의 경로. 둘 다 주면 순서까지 일치. `prompt` 선택.
 - grader: 시험·답안 각각 ID 또는 경로. 동시에 지정한 자원은 같은 ID를 가리켜야 한다. `prompt` 선택.
 - wiki_curator: `feedback_id`만 추가 가능. 수동 검토 피드백은 누적하지 않는다.
-- tutor: `prompt` 필수. 선택된 강의·시험·제출·피드백 읽기만 허용. 세 위키의 열린 항목은 서버가 기록 유형을 필터링해 전달한다. 위키 원본은 혼합 기록이므로 직접 첨부할 수 없다. 선택하지 않은 강의를 자동 탐색하지 않는다.
+- tutor: `prompt` 필수. 선택된 강의·시험·제출·피드백 읽기만 허용. 세 위키의 열린 항목은 서버가 기록 유형을 필터링해 전달한다. 위키 원본은 혼합 기록이므로 직접 첨부할 수 없다. 선택하지 않은 강의를 자동 탐색하지 않는다. 글자를 읽을 수 없는 쪽(그림으로만 된 표지 등)은 빼고 그 위치를 `unreadable`로 모델에 알린다. 첨부 전체에서 읽을 수 있는 쪽이 하나도 없으면 `attachment_unreadable`로 실패한다.
+- examiner·grader·tutor·notes는 선택 필드 `chat_id`로 요청을 대화에 담는다. `"new"`면 새 대화를 만들고, 기존 대화의 ID면 그 대화에 이어 붙인다. 응답 `Job`에 `chat_id`가 담긴다. 과목이나 기록 유형이 다른 대화, 없는 대화는 404 `chat_not_found`. 생략하면 어느 대화에도 속하지 않는다.
 - examiner·grader·tutor는 선택 필드 `model`(아래 `choices`의 `id`)로 이번 작업의 모델을 고를 수 있다. 등록되지 않은 값은 400 `unknown_model`, wiki_curator에 보내면 422 `validation_error`. 생략하면 작업 종류의 기본 모델(자동)을 쓴다.
+
+### 대화
+
+대화는 한 과목·기록 유형 안에서 주제별로 묶은 요청들이다. 런타임 DB에 볼트 경로와 함께 저장하며 그 볼트를 쓸 때만 보인다. 볼트 폴더를 옮기거나 이름을 바꾸면 이전 대화는 새 경로에서 보이지 않는다. 대화에 속한 작업은 7일이 지나도 지우지 않는다.
+
+- 목록의 행: `id`, `record_type`, `title`(첫 요청의 `prompt` 앞 80자, 없으면 빈 문자열), `skill`(첫 요청의 종류), `turns`(요청 수), `running`, `updated_at`(마지막 요청 시각). 두 기록 유형을 모두 담으며 필터링은 클라이언트가 한다.
+- `turns`의 행: `job`(`Job`), `prompt`, `exam_id`(grader만, 그 외 `null`), `source_ids`(함께 보낸 강의·답안 등의 ID).
+- tutor·examiner·notes는 작업을 실행할 때 같은 대화에서 성공한 요청을 최근 10개까지(합계 100,000자 이내) 읽어 모델에 `conversation`으로 전달한다. tutor는 답, examiner는 시험 문항과 채점 기준, grader는 그 시험과 채점 결과, notes는 노트 본문을 담는다. 파일이 없거나 읽을 수 없는 결과는 뺀다. examiner·notes는 이를 요청의 뜻과 초점을 정하는 데만 쓰고 사실과 인용은 강의에서만 가져온다. grader는 대화를 받지 않는다. 다른 대화의 내용은 전달하지 않는다.
+- 삭제하면 목록과 기억에서 빠지고, 속했던 작업은 일반 작업처럼 7일 보존 기간을 따른다. 그 대화의 정리 노트, 그 대화에서 배운 프로필 줄, 약점 위키의 그 대화 근거도 지운다(그 대화만이 근거이고 `notes`가 빈 약점은 항목째 지운다). 학생이 고친 노트와 줄, 볼트에 만든 시험지·노트는 남는다.
+- `live` 대화를 새로 시작하면, 마지막 정리 뒤에 답이 더 생긴 다른 대화를 최근 것부터 3개까지 `memory` 작업으로 정리한다. 이 작업은 내부용이라 API로 요청할 수 없고, 기다리는 다른 작업이 모두 끝난 뒤에 돌며 대기열 정원에 세지 않는다. 실패하면 다음 새 대화 때 다시 시도하고, 같은 내용으로 3번 실패하면 멈춘다. 모델은 `TASK_MODELS.memory`를 쓰고, 없으면 `tutor`의 경로를 따른다.
+- 정리 결과는 대화 정리 노트와 학습 프로필([볼트 구조](ARCHITECTURE.md))이다. 프로필에는 학생이 쓴 말이나 채점 결과를 그대로 인용할 수 있는 내용만 더한다. 앱이 쓰는 줄은 설명 방식 10개, 이해한 것 20개까지이며 넘으면 오래된 것부터 뺀다.
+- 같은 작업이 대화에서 약점을 찾아 채점과 같은 약점 위키(`05_Wiki`)에 넣는다. 모델은 후보만 내고, 넣을지는 고정 규칙(`study_engine/memory.py`의 `spot`·`record`)이 정한다.
+  1. 인용은 학생이 쓴 질문에 글자 그대로 있어야 한다.
+  2. `said_confused`는 그 질문에 "헷갈려", "모르겠어" 같은 표현이 있어야 하고, `asked_again`은 서로 다른 질문 2개가 있어야 하며, `wrong_claim`은 틀린 말 자체를 인용해야 한다. 한 번 물어본 것은 약점이 아니다.
+  3. 같은 대화의 뒤쪽에서 학생이 자기 말로 설명했으면(15자 이상) 해결된 것으로 본다. 새로 넣지 않고, 대화에서만 나온 기존 항목은 `resolved`로 바꾼다. 채점에서 나온 항목은 대화로 해결되지 않는다.
+  4. `wrong_claim`은 `misconceptions`, 나머지는 `unknowns`에 넣는다. 이미 있는 `issue_id`면 그 항목에 근거로 더하며, 한 대화는 한 번만 센다. 새 대화에서 다시 나오면 `open`으로 되돌린다.
+- `live` 채점이 `graded`로 끝나면 `wiki_curator` 작업이 자동으로 이어진다. `manual_review_required`는 넣지 않는다.
+- tutor·examiner는 인터뷰에서 아직 해결되지 않은 약점을 최근 10개까지 `interview_weaknesses`로 받는다.
+- `live`의 tutor·examiner·notes는 두 프로필을 각각 앞 6,000자까지 `profile`로 받아 설명 방식과 초점에만 쓴다. grader와 인터뷰는 받지 않는다.
+- 대화 기능 이전에 남아 있던 작업은 첫 실행 때 과목·기록 유형별로 대화 하나에 모은다.
 
 ### 모델 선택
 
@@ -131,7 +160,24 @@
 
 `kind`: `exam`/`feedback`/`wiki`/`weakness_log`. grader는 `grading_status=graded` 또는 `manual_review_required`이며 둘 다 Job 성공일 수 있다. 큐레이터는 위키 3개(`id:null`) + 전역 로그 1개(`scope:vault`, `path:00_System/weakness_log.md`, `id:null`, `download_url:null`), 이미 반영된 경우 `changed:false`. tutor는 `{"artifacts":[],"changed":false,"grading_status":null,"answer":"답변"}`이고 렌더러에서 평문으로 표시한다. 실패 시 `result:null`, `error`는 아래 오류의 내부 객체; `started_at`은 큐 만료 등 시작하지 않은 경우 null. 종료 작업은 기본 7일 보존.
 
+## 플래너와 액티브 리콜
+
+플래너는 볼트의 `<과목>/planner.md`에 저장한다. `PUT .../planner`의 본문은 `{"weeks": 1~99 정수}`다. 주차를 줄여도 적어 둔 행은 파일에 남고, 다시 늘리면 보인다. `PATCH .../planner/{week}`는 `progress`(한 줄, 500자까지), `difficulty`(`high`·`medium`·`low`·`null`), `studied_on`(`YYYY-MM-DD`·`null`), `status`(`planned`·`in_progress`·`done`) 중 바꿀 것만 받는다. 손으로 고친 파일이 형식에 맞지 않으면 409 `planner_schema_conflict`이며 앱은 그 파일을 쓰지 않는다.
+
+- `done`이 되면 `studied_on`이 비어 있을 때 오늘로 채우고, 그날부터 3·7·30일 뒤에 시험을 만든다. 일정은 저장하지 않고 플래너에서 매번 계산한다. 날짜를 바꾸거나 `done`을 풀면 일정도 바뀐다. 날짜는 서버의 현지 날짜다.
+- 각 행의 `recalls`는 `stage`(3·7·30), `due_on`, `state`, `exam_id`다. `state`는 `scheduled`, `due`, `making`, `ready`, `retrying`, `failed`, `no_lecture`(강의 자료 없음), `passed`(만들지 않음)다.
+- `passed`가 되는 경우는 둘이다. 완료로 바꾼 날에 이미 지난 단계, 그리고 같은 주차의 더 뒤 단계도 날짜가 된 단계.
+- 서버의 작업 스레드가 약 1분마다 확인한다. 다른 작업이 없을 때 한 번에 하나만 만든다. 서버가 꺼져 있던 동안의 일정은 켜진 뒤에 만든다. 숨긴 과목은 만들지도 알리지도 않는다.
+- 실패하면 10분, 1시간, 6시간, 24시간 뒤에 다시 시도하고 다섯 번째 실패에서 멈춘다. 서버 종료와 대기 시간 초과는 횟수에 넣지 않는다.
+- 강의는 진도와 미해결 약점(복습 필요도 하 제외)의 낱말이 많이 나오는 순서로 최대 5개를 고른다. 읽은 본문은 `lecture_text` 표에 두어 한 번만 판독한다.
+- 만든 기록과 알림도 볼트마다 따로 센다.
+- `POST /api/recalls/read`의 본문은 `{"exam_ids":[...]}`다.
+
+시험 목록의 `recall`은 이렇게 만든 시험이면 `{"week","stage","studied_on"}`, 아니면 `null`이다. 이 시험은 회차 번호를 쓰지 않으며 제목은 `<3일 액티브 리콜>`, `<7일 액티브 리콜>`, `<1개월 액티브 리콜>`이다. `POST /api/jobs`로는 요청할 수 없다.
+
 ## 파일과 위키
+
+`PATCH /api/courses/{course}/wiki/{issue_id}`는 약점의 복습 필요도를 바꾼다. 본문은 `record_type`과 `priority`(`high`·`medium`·`low`)다. 없는 항목은 404 `issue_not_found`. examiner는 `high`를 맨 앞에 두고 항목마다 한 문제 이상 내도록 지시받는다. `low`는 자리가 남을 때 한 항목만 전달된다. 새 근거가 쌓여도 `priority`는 바뀌지 않는다.
 
 다운로드 예: `/api/courses/01_Sample_Course/files/02_Exams/sample/exam-10000000-0000-4000-8000-000000000002.md?format=pdf`. `format=pdf`는 MD를 메모리에서 변환; PDF에 붙이면 원본 반환. 그 외 쿼리/포맷 불가. `01_Lectures`, `02_Exams`, `03_Submissions`, `04_Feedback`, `07_Notes` 아래 정해진 `sample|live`·UUIDv4 파일명과 `05_Wiki/{unknowns,misconceptions,recurring_mistakes}.md`만 허용하며 TXT/이미지·설정·전역 로그는 다운로드 라우트에서 제외한다. MD를 브라우저에서 렌더링하는 클라이언트는 비신뢰 콘텐츠로 처리한다.
 
@@ -224,7 +270,7 @@ CLI 백엔드는 각 CLI의 자체 로그인(`HOME`)으로 인증하며 이 앱�
 
 ### `PUT /api/settings`
 
-본문은 저장 형식의 일부 `{"branding"?, "llm"?, "vault_path"?}`이며 보낸 필드만 바뀐다. 빈 문자열은 `null`(미설정)과 같다. `llm.direct.api_key`는 생략하면 유지, `""`이면 삭제, 문자열이면 교체한다. `llm.backend: null`이나 `vault_path: null`은 `.env` 설정으로 되돌린다.
+본문은 저장 형식의 일부 `{"branding"?, "llm"?, "vault_path"?}`이며 보낸 필드만 바뀐다. 빈 문자열은 `null`(미설정)과 같다. `llm.direct.api_key`는 생략하면 유지하되 `provider`가 바뀌면 삭제하고(다른 서비스로 키가 가지 않게), `""`이면 삭제, 문자열이면 교체한다. `llm.backend: null`이나 `vault_path: null`은 `.env` 설정으로 되돌린다.
 
 ```json
 {"llm":{"backend":"direct","direct":{"provider":"openai_compatible","base_url":"https://gateway.example/v1","model":"model-name","api_key":"sk-..."}}}
@@ -269,7 +315,7 @@ CLI 백엔드는 각 CLI의 자체 로그인(`HOME`)으로 인증하며 이 앱�
 |---|---|
 | 400 | `invalid_request`, `invalid_path`, `unknown_model` |
 | 403 | `forbidden_origin` |
-| 404 | `course_not_found`, `file_not_found`, `job_not_found` |
+| 404 | `course_not_found`, `file_not_found`, `job_not_found`, `chat_not_found`, `issue_not_found`, `planner_week_not_found` |
 | 409 | `course_exists`, `wiki_schema_conflict`, `curation_conflict`, `settings_busy` |
 | 413 | `upload_too_large` |
 | 415 | `unsupported_media`, `content_mismatch` |

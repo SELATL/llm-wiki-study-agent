@@ -1,14 +1,14 @@
 import { ChatMessage, Markdown } from './Markdown';
 import { useMemo, useState } from 'react';
-import { downloadPdf, type Job, type Skill } from '../api';
-import { formatDateTime, formatTime, roundLabel, type Round, type Tracked } from '../lib/derive';
+import { downloadPdf, type Job, type Skill, type Turn } from '../api';
+import { formatDateTime, formatTime, fullTitle, type Round } from '../lib/derive';
 import { jobErrorInfo, toErrorInfo, type ErrorInfo } from '../lib/errors';
 import { parseExam, parseFeedback } from '../lib/feedback';
 import { useText } from '../lib/useResource';
 import { GradeReport } from './GradeReport';
 import { ErrorNotice, GradingBadge, Spinner } from './ui';
 
-const SKILLS: Record<Skill, { label: string; working: string; icon: string }> = {
+export const SKILLS: Record<Skill, { label: string; working: string; icon: string }> = {
   examiner: { label: '시험 출제', working: '시험지를 출제하는 중…', icon: '📝' },
   grader: { label: '채점', working: '답안을 채점하는 중…', icon: '✅' },
   tutor: { label: 'Standard mode', working: '답변을 작성하는 중…', icon: '💬' },
@@ -21,11 +21,11 @@ function when(iso: string): string {
 }
 
 export function JobCard({
-  tracked: { job, examId, prompt },
+  turn: { job, exam_id: examId, prompt },
   rounds,
   onOpenExams,
 }: {
-  tracked: Tracked;
+  turn: Turn;
   rounds: Round[];
   onOpenExams: () => void;
 }) {
@@ -90,7 +90,7 @@ function Result({
   onOpenExams,
 }: {
   job: Job;
-  examId?: string;
+  examId: string | null;
   rounds: Round[];
   onOpenExams: () => void;
 }) {
@@ -104,7 +104,7 @@ function Result({
         <p className="text-slate-700">
           {round ? (
             <>
-              <span className="font-semibold text-slate-900">{roundLabel(round.n)}</span>가 준비됐어요 ·{' '}
+              <span className="font-semibold text-slate-900">{fullTitle(round)}</span>가 준비됐어요 ·{' '}
               {round.exam.question_count}문항 · {round.exam.total_possible}점 만점
             </>
           ) : (
@@ -129,7 +129,7 @@ function Result({
     return (
       <div>
         <div className="flex flex-wrap items-center gap-2 text-slate-700">
-          <span className="font-semibold text-slate-900">{round ? roundLabel(round.n) : '시험지'}</span> 채점을
+          <span className="font-semibold text-slate-900">{round ? fullTitle(round) : '시험지'}</span> 채점을
           마쳤어요.
           <GradingBadge status={job.result?.grading_status ?? null} />
           {listed ? (

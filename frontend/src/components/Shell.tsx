@@ -1,6 +1,7 @@
-import type { Course, NewCourse } from '../api';
+import type { Course, NewCourse, RecallInbox } from '../api';
 import { SECTIONS, type Place } from '../lib/nav';
 import { ArchivedCourses, CourseTree } from './CourseManager';
+import { RecallInboxButton } from './RecallInbox';
 
 export function Sidebar({
   name,
@@ -12,6 +13,9 @@ export function Sidebar({
   onNavigate,
   onCreateCourse,
   onSetArchived,
+  recalls,
+  onReadRecalls,
+  onOpenExam,
 }: {
   name: string;
   avatar: string;
@@ -22,6 +26,9 @@ export function Sidebar({
   onNavigate: (to: Place) => void;
   onCreateCourse: (body: NewCourse) => Promise<void>;
   onSetArchived: (id: string, archived: boolean) => Promise<void>;
+  recalls: RecallInbox;
+  onReadRecalls: (examIds: string[]) => void;
+  onOpenExam: (course: string, examId: string) => void;
 }) {
   return (
     <aside className="flex w-64 shrink-0 flex-col overflow-y-auto bg-[#f0f4f9] px-3 py-5">
@@ -44,6 +51,8 @@ export function Sidebar({
       <div className="mt-auto pt-6">
         <ArchivedCourses courses={archived} onRestore={(id) => onSetArchived(id, false)} />
       </div>
+
+      <RecallInboxButton avatar={avatar} inbox={recalls} onRead={onReadRecalls} onOpenExam={onOpenExam} />
     </aside>
   );
 }

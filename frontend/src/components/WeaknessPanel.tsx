@@ -35,7 +35,7 @@ function WikiStats({ row }: { row: WikiRow | undefined }) {
   return (
     <>
       <span className="tabular-nums">
-        누적 {row.count}회 · 제출 {row.distinct_submission_count}건
+        누적 {row.count}회 · 제출 {row.distinct_submission_count}건{row.chats.length ? ` · 대화 ${row.chats.length}건` : ''}
       </span>
       {row.is_recurring ? <Badge tone="amber">반복</Badge> : null}
       {row.status === 'resolved' ? <Badge tone="emerald">해결됨</Badge> : null}
@@ -106,7 +106,7 @@ export function WeaknessPanel({
                         {r.title}
                       </span>
                       <span className="flex shrink-0 items-center gap-1.5 text-xs text-slate-500">
-                        <span className="tabular-nums">{r.count}회</span>
+                        <span className="tabular-nums">{r.count + r.chats.length}회</span>
                         {r.is_recurring ? <Badge tone="amber">반복</Badge> : null}
                       </span>
                     </li>

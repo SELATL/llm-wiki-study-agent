@@ -83,6 +83,12 @@ def run(request):
     elif skill == 'tutor':
         evidence = [s['text'].strip()[:500] for a in data['attachments'] for s in a['segments'] if s['text'].strip()]
         output = {'answer': 'Fixture 참고 자료: ' + ' / '.join(evidence[:5]) if evidence else 'Fixture: 선택한 자료가 없습니다.'}
+    elif skill == 'memory':
+        asked = [t['prompt'] for t in data['conversation'] if t['prompt']]
+        areas = (('예시', 'style', '예시를 먼저 보여 주는 설명을 좋아함'), ('이해했', 'known', '기본키의 역할'))
+        add = [dict(area=area, text=text, quote=next(q for q in asked if word in q)[:500]) for word, area, text in areas if any(word in q for q in asked)]
+        output = dict(title=(asked or ['대화'])[0][:80], asked=[q[:300] for q in asked[:8]], understood=[], stuck=[], next_steps=[], add=add, remove=[],
+                      weaknesses=[dict(issue_id='pk-null', title='기본키와 NULL의 관계', signal='said_confused', quotes=[q[:500]]) for q in asked if '헷갈' in q][:1])
     else:
         raise ValueError
     return dict(protocol_version=1, skill=skill, output=output)

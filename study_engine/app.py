@@ -16,8 +16,9 @@ from starlette.exceptions import HTTPException
 
 from . import avatar, backends, runner, user_config
 from .core import COURSE, GUIDE_MAX, MEDIA, MAX, MODEL_SKILLS, RECORDS, ROLES, UUID, Error, Settings, Vault, check_guide, course_path, identifier, match, require, strict_json, to_utf8
+from . import memory, planner
 from .pipeline import Pipeline
-from .worker import Worker
+from .worker import CHAT_SKILLS, Worker
 
 SKILLS = {'examiner': ('lecture_ids',), 'notes': ('lecture_ids',), 'grader': ('exam_id', 'submission_id'), 'wiki_curator': ('feedback_id',), 'tutor': ()}
 
@@ -92,6 +93,8 @@ def request_job(data, choices):
         keys |= {'prompt', 'attachment_paths'}
     if skill in MODEL_SKILLS:
         keys.add('model')
+    if skill in CHAT_SKILLS:
+        keys.add('chat_id')
     require(set(data) <= keys and match(COURSE, data.get('course')) and data.get('record_type') in RECORDS)
     req = dict(skill=skill, course=data['course'], record_type=data['record_type'])
     if 'model' in data:
@@ -125,6 +128,9 @@ def request_job(data, choices):
             require(match(rf'{prefix}-{UUID}', value) and (not values or values == [value]))
             req[field] = value
     req['attachment_paths'] = paths
+    if 'chat_id' in data:
+        require(data['chat_id'] == 'new' or match(rf'chat-{UUID}', data['chat_id']))
+        req['chat_id'] = data['chat_id']
     return req
 
 
@@ -142,6 +148,7 @@ def create_app(settings=None):
     pipeline = Pipeline(settings, vault)
     worker = Worker(settings, pipeline.execute, pipeline.recover)
     pipeline.worker = worker
+    worker.schedule = lambda: planner.schedule(pipeline)
     ready = False
 
     def refresh():
@@ -443,10 +450,10 @@ def create_app(settings=None):
 
     TEST_HINTS = {
         'model_unavailable': '모델을 쓸 수 없습니다. 크레딧·로그인 상태와 모델 이름을 확인하세요.',
-        'runner_failed': '연결하지 못했습니다. API 키, Base URL, CLI 설치·로그인 상태를 확인하세요.',
+        'runner_failed': '연결하지 못했습니다. API 키, 게이트웨이 주소, Claude·Codex 설치와 로그인 상태를 확인하세요.',
         'runner_output_invalid': '응답은 왔지만 형식이 맞지 않습니다. 다른 모델을 골라 보세요.',
         'execution_timeout': '30초 안에 응답이 없습니다. 네트워크나 모델 상태를 확인하세요.',
-        'not_configured': '선택한 백엔드에 필요한 설정(API 키, 모델 이름, CLI 설치)이 비어 있습니다.',
+        'not_configured': '선택한 방법에 필요한 설정이 비어 있습니다. API 키, 모델 이름, Claude·Codex 설치를 확인하세요.',
     }
 
     def test_llm(data):
@@ -491,6 +498,26 @@ def create_app(settings=None):
         require(match(rf'job-{UUID}', job_id), 'invalid_path', 400)
         return worker.get(job_id)
 
+    @app.get('/api/courses/{course}/chats')
+    def chats(course: str):
+        check()
+        course_exists(course)
+        return {'chats': worker.chats(course)}
+
+    @app.get('/api/courses/{course}/chats/{chat_id}')
+    def chat(course: str, chat_id: str):
+        check()
+        course_exists(course)
+        require(match(rf'chat-{UUID}', chat_id), 'invalid_path', 400)
+        return worker.chat(course, chat_id)
+
+    @app.delete('/api/courses/{course}/chats/{chat_id}', status_code=204)
+    def delete_chat(course: str, chat_id: str):
+        check()
+        course_exists(course)
+        require(match(rf'chat-{UUID}', chat_id), 'invalid_path', 400)
+        memory.forget(pipeline, course, chat_id)
+
     @app.get('/api/courses/{course}/files/{path:path}')
     def files(course: str, path: str, request: Request):
         check()
@@ -503,10 +530,10 @@ def create_app(settings=None):
             data = vault.read(f'{course}/{path}')
             header = None
             if ext == 'md' and q and path.startswith('02_Exams/'):
-                # The PDF header names the course and the round the dashboard shows (nth live exam).
-                live = [e['id'] for e in pipeline.exams(course)['exams'] if e['record_type'] == 'live']
+                # The PDF header names the course and the round the dashboard shows (nth live exam, or a recall's title).
                 stem = path.rsplit('/', 1)[-1].removesuffix('.md')
-                header = dict(course=vault.registry()[course].title, round=live.index(stem) + 1 if stem in live else None)
+                exam = next((e for e, _ in pipeline.listed(course, 'exam') if e['id'] == stem and e['record_type'] == 'live'), None)
+                header = dict(course=vault.registry()[course].title) | (pipeline.name(course, exam) if exam else {})
             elif ext == 'md' and q and path.startswith(f"{ROLES['note']}/"):
                 header = dict(course=vault.registry()[course].title)
         if ext == 'md' and q:
@@ -539,6 +566,50 @@ def create_app(settings=None):
         with worker.lock:
             pipeline.recover()
             return pipeline.stats(course, pipeline.snapshot(course))
+
+    @app.patch('/api/courses/{course}/wiki/{issue_id}')
+    async def prioritize(course: str, issue_id: str, request: Request):
+        check()
+        course_exists(course)
+        require(match(r'[a-z0-9][a-z0-9_-]{0,63}', issue_id), 'invalid_path', 400)
+        data = await json_body(request)
+        require(isinstance(data, dict) and set(data) == {'record_type', 'priority'} and data['record_type'] in RECORDS and data['priority'] in ('high', 'medium', 'low'))
+        return await run_in_threadpool(pipeline.prioritize, course, data['record_type'], issue_id, data['priority'])
+
+    @app.get('/api/courses/{course}/planner')
+    def get_planner(course: str):
+        check()
+        course_exists(course)
+        return planner.view(pipeline, course)
+
+    @app.put('/api/courses/{course}/planner')
+    async def put_planner(course: str, request: Request):
+        check()
+        course_exists(course)
+        data = await json_body(request)
+        require(isinstance(data, dict) and set(data) == {'weeks'} and type(data['weeks']) is int and 1 <= data['weeks'] <= 99)
+        return await run_in_threadpool(planner.set_weeks, pipeline, course, data['weeks'])
+
+    @app.patch('/api/courses/{course}/planner/{week}')
+    async def patch_planner(course: str, week: str, request: Request):
+        check()
+        course_exists(course)
+        require(match(r'[1-9][0-9]?', week), 'planner_week_not_found', 404)
+        data = await json_body(request)
+        require(isinstance(data, dict) and data and set(data) <= {'progress', 'difficulty', 'studied_on', 'status'})
+        return await run_in_threadpool(planner.set_week, pipeline, course, int(week), data)
+
+    @app.get('/api/recalls')
+    def recalls():
+        check()
+        return planner.inbox(pipeline)
+
+    @app.post('/api/recalls/read')
+    async def read_recalls(request: Request):
+        check()
+        data = await json_body(request)
+        require(isinstance(data, dict) and set(data) == {'exam_ids'} and isinstance(data['exam_ids'], list) and all(match(rf'exam-{UUID}', i) for i in data['exam_ids']))
+        return await run_in_threadpool(planner.mark_read, pipeline, data['exam_ids'])
 
     from . import interview
 

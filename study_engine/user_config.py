@@ -121,10 +121,15 @@ def _overlay(base, patch):
 
 
 def merge(stored, patch):
-    """Apply a partial {branding?, llm?, vault_path?} over the stored config. api_key: omitted keeps, "" clears."""
+    """Apply a partial {branding?, llm?, vault_path?} over the stored config. api_key: omitted keeps it for the same provider, "" clears."""
     require(isinstance(patch, dict) and set(patch) <= {'branding', 'llm', 'vault_path'})
+    old = stored or UserConfig()
     try:
-        return UserConfig.model_validate(_overlay((stored or UserConfig()).model_dump(), _clean(patch)))
+        config = UserConfig.model_validate(_overlay(old.model_dump(), _clean(patch)))
+        if config.llm.direct.provider != old.llm.direct.provider and 'api_key' not in patch['llm']['direct']:
+            # A key goes only to the service it was entered for.
+            config.llm.direct.api_key = None
+        return config
     except (ValidationError, TypeError):
         raise Error('validation_error') from None
 

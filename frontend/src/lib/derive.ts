@@ -1,4 +1,4 @@
-import { RECORD_TYPE, type CourseExam, type Job } from '../api';
+import { RECORD_TYPE, type CourseExam, type Job, type RecallStage } from '../api';
 import type { Tone } from '../components/ui';
 
 /** A job the dashboard submitted, plus the Location header used to poll it. */
@@ -7,18 +7,27 @@ export interface Tracked {
   location: string;
   /** The exam a grader job grades, so the exam page can show it in progress. */
   examId?: string;
-  /** The text the user sent with the request, shown above its result. */
-  prompt?: string;
 }
 
-/** A live exam numbered by creation order: the oldest is round 1. */
+/** A live exam with the title the dashboard shows. */
 export interface Round {
-  n: number;
+  title: string;
   exam: CourseExam;
 }
 
+export const STAGES: Record<RecallStage, string> = { 3: '3일', 7: '7일', 30: '1개월' };
+
+/** Numbers the exams the student asked for by creation order. Recall exams have their own title and take no number. */
 export function liveRounds(exams: CourseExam[]): Round[] {
-  return exams.filter((e) => e.record_type === RECORD_TYPE).map((exam, i) => ({ n: i + 1, exam }));
+  let n = 0;
+  return exams
+    .filter((e) => e.record_type === RECORD_TYPE)
+    .map((exam) => ({ title: exam.recall ? `<${STAGES[exam.recall.stage]} 액티브 리콜>` : roundLabel(++n), exam }));
+}
+
+/** The title, with the week that tells recall exams of the same stage apart. */
+export function fullTitle({ title, exam }: Round): string {
+  return exam.recall ? `${title} ${exam.recall.week}주차` : title;
 }
 
 export function roundLabel(n: number): string {

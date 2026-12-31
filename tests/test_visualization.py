@@ -279,3 +279,14 @@ def test_python_resource_expansion_rejected(tmp_path):
     spec = dict(language='python', code='x = np.linspace(0, 1, 10000)\ny = np.array([x, x])', alt='bad')
     with pytest.raises(Error, match='visualization_failed'):
         png(tmp_path, spec)
+
+
+@pytest.mark.parametrize('figures, kept', [([], None), ([dict(language='svg', code='<svg/>', alt='그림')], '그림')])
+def test_a_question_figure_under_the_chat_answers_key_is_accepted(figures, kept):
+    from study_engine.schemas import Question
+    row = dict(id='q01', prompt='문제', criteria=[dict(id='c01', answer='답', points=1)], target_issue_ids=[],
+               source_refs=[dict(lecture_id='lec-10000000-0000-4000-8000-000000000001', locator='line:1', quote='근거')])
+    made = Question.model_validate(row | dict(visualizations=figures)).visualization
+    assert (made and made.alt) == kept
+    with pytest.raises(ValueError):
+        Question.model_validate(row | dict(visualizations=[dict(language='svg', code='<svg/>', alt='그림')] * 2))

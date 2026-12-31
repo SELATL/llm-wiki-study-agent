@@ -1,4 +1,4 @@
-import { RECORD_TYPE, type WikiIssue, type WikiSnapshot } from '../api';
+import { RECORD_TYPE, type Priority, type WikiIssue, type WikiSnapshot } from '../api';
 import type { Tone } from '../components/ui';
 
 export type KindKey = 'misconceptions' | 'recurring_mistakes' | 'unknowns';
@@ -25,13 +25,16 @@ export interface WikiRow extends WikiIssue {
   kind: KindKey;
 }
 
-/** Live wiki rows of every kind, most-missed first. The wiki mixes record types (API_SPEC.md 파일과 위키). */
+const RANK: Record<Priority, number> = { high: 0, medium: 1, low: 2 };
+
+/** Live wiki rows of every kind, by the student's review priority, then most often seen first. The wiki mixes record types (API_SPEC.md 파일과 위키). */
 export function liveWikiRows(wiki: WikiSnapshot): WikiRow[] {
   return KINDS.flatMap((k) => (wiki[k.key] ?? []).map((issue) => ({ ...issue, kind: k.key })))
     .filter((r) => r.record_type === RECORD_TYPE)
     .sort(
       (a, b) =>
-        b.count - a.count ||
+        RANK[a.priority] - RANK[b.priority] ||
+        b.count + b.chats.length - (a.count + a.chats.length) ||
         b.distinct_submission_count - a.distinct_submission_count ||
         a.issue_id.localeCompare(b.issue_id),
     );

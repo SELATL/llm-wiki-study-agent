@@ -7,7 +7,6 @@ import {
   saveSettings,
   testLlm,
   validateVault,
-  type ChosenBackend,
   type LlmTestResult,
   type Provider,
   type Settings,
@@ -15,7 +14,7 @@ import {
   type VaultInit,
 } from '../api';
 import { messageFor, type ErrorInfo } from '../lib/errors';
-import { draftFrom, llmOf, patchFrom, type Draft } from '../lib/settings';
+import { draftFrom, keepsKey, llmOf, methodOf, patchFrom, pickMethod, pickProvider, type Draft, type Method } from '../lib/settings';
 import { useRequest } from '../lib/useRequest';
 import { Modal } from './Modal';
 import { Badge, ErrorNotice, Spinner } from './ui';
@@ -32,23 +31,40 @@ const LABEL = 'block text-xs font-medium text-slate-600';
 const HINT = 'mt-1 text-xs leading-5 text-slate-400';
 const DISCARD = '저장하지 않은 설정이 있습니다. 닫을까요?';
 
-const BACKENDS: { key: ChosenBackend; label: string }[] = [
-  { key: 'direct', label: 'Direct API' },
-  { key: 'claude_cli', label: 'Claude Code' },
-  { key: 'codex_cli', label: 'Codex CLI' },
-  { key: 'hermes', label: 'Hermes' },
+const METHODS: { key: Method; label: string; blurb: string }[] = [
+  { key: 'api', label: 'API 키', blurb: 'OpenAI나 Anthropic에서 발급한 키로 쓴 만큼 냅니다.' },
+  { key: 'login', label: '구독 로그인', blurb: '구독 중인 Claude나 ChatGPT(Codex) 계정을 씁니다.' },
+  { key: 'gateway', label: '학교 AI 게이트웨이', blurb: '학교나 기관이 준 주소로 연결합니다.' },
 ];
 
 const PROVIDERS: { key: Provider; label: string }[] = [
   { key: 'openai', label: 'OpenAI' },
   { key: 'anthropic', label: 'Anthropic' },
-  { key: 'openai_compatible', label: 'OpenAI 호환 Base URL' },
 ];
+
+const CLIS: Record<'claude_cli' | 'codex_cli', { label: string; command: string; login: string }> = {
+  claude_cli: { label: 'Claude', command: 'claude', login: 'claude auth login' },
+  codex_cli: { label: 'Codex', command: 'codex', login: 'codex login' },
+};
+
+const PILL = 'rounded-full px-3 py-1.5 text-xs font-medium ring-1 ring-inset transition disabled:cursor-not-allowed disabled:opacity-50';
+const ON = 'bg-[#d3e3fd] text-slate-900 ring-blue-200';
+const OFF = 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50';
+
+/** What answers now, in the words of the three methods. */
+function activeLabel({ llm }: Settings): string {
+  const { backend, direct } = llm;
+  if (backend === 'claude_cli' || backend === 'codex_cli') return `구독 로그인 (${CLIS[backend].label})`;
+  if (backend === 'direct') {
+    return direct.provider === 'openai_compatible' ? '학교 AI 게이트웨이' : `API 키 (${PROVIDERS.find((p) => p.key === direct.provider)?.label})`;
+  }
+  return '직접 지정한 연결';
+}
 
 const MODEL_EXAMPLES: Record<Provider, string> = {
   openai: '예: gpt-4o-mini',
-  anthropic: '예: claude-sonnet-4-5',
-  openai_compatible: '예: llama3.1, openai/gpt-4o-mini',
+  anthropic: '예: claude-sonnet-5-6',
+  openai_compatible: '예: 안내받은 모델 이름',
 };
 
 const VAULT_ERRORS: Record<string, string> = {
@@ -72,7 +88,7 @@ function SectionCard({ title, note, children }: { title: string; note?: ReactNod
 const sourceLabel = (source: 'user_config' | 'env') => (source === 'env' ? '서버 .env' : '대시보드 설정');
 
 function Detected({ found }: { found: boolean }) {
-  return found ? <Badge tone="emerald">감지됨</Badge> : <Badge tone="rose">설치되지 않음</Badge>;
+  return found ? <Badge tone="emerald">설치됨</Badge> : <Badge tone="rose">설치되지 않음</Badge>;
 }
 
 function TestOutcome({ result }: { result: LlmTestResult }) {
@@ -160,6 +176,10 @@ export function SettingsForm({
   const llm = llmOf(draft);
   const vaultPath = draft.vaultPath.trim();
   const direct = saved.llm.direct;
+  const method = methodOf(draft);
+  const cli = draft.backend === 'claude_cli' || draft.backend === 'codex_cli' ? draft.backend : null;
+  const storedKey = keepsKey(saved, draft);
+  const otherKey = saved.llm.direct.has_api_key && !storedKey;
 
   const set = (change: Partial<Draft>) => {
     setDraft((d) => ({ ...d, ...change }));
@@ -221,7 +241,7 @@ export function SettingsForm({
     <form onSubmit={submit} autoComplete="off" className="mt-4 space-y-4">
       {saved.needs_setup ? (
         <p className="rounded-2xl bg-blue-50 p-3 text-sm leading-6 text-blue-900">
-          처음 오셨군요. LLM과 옵시디언 볼트를 연결하면 바로 시작할 수 있습니다. 연결 전에는 체험용 응답으로 동작합니다.
+          처음 오셨군요. AI와 옵시디언 볼트를 연결하면 바로 시작할 수 있습니다. 연결 전에는 체험용 응답으로 동작합니다.
         </p>
       ) : null}
       {saved.config_error ? (
@@ -280,55 +300,72 @@ export function SettingsForm({
       </SectionCard>
 
       <SectionCard
-        title="LLM 백엔드"
+        title="AI 연결"
         note={
           saved.llm.backend === 'fixture'
-            ? '아직 연결된 LLM이 없어 체험용 fixture 응답으로 동작 중입니다.'
-            : `적용 중: ${BACKENDS.find((b) => b.key === saved.llm.backend)?.label} · ${sourceLabel(saved.sources.llm)}`
+            ? '아직 연결된 AI가 없어 체험용 응답으로 동작 중입니다.'
+            : `적용 중: ${activeLabel(saved)} · ${sourceLabel(saved.sources.llm)}`
         }
       >
         <fieldset>
-          <legend className="sr-only">LLM 백엔드 선택</legend>
-          <div className="flex flex-wrap gap-2">
-            {BACKENDS.map((b) => (
+          <legend className="sr-only">AI 연결 방법 선택</legend>
+          <div className="grid gap-2 sm:grid-cols-3">
+            {METHODS.map((m) => (
               <button
-                key={b.key}
+                key={m.key}
                 type="button"
-                onClick={() => set({ backend: b.key })}
+                onClick={() => set(pickMethod(saved, draft, m.key))}
                 disabled={busy}
-                aria-pressed={draft.backend === b.key}
-                className={`rounded-full px-3 py-1.5 text-xs font-medium ring-1 ring-inset transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                  draft.backend === b.key
-                    ? 'bg-[#d3e3fd] text-slate-900 ring-blue-200'
-                    : 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50'
-                }`}
+                aria-pressed={method === m.key}
+                className={`rounded-2xl p-3 text-left ring-1 ring-inset transition disabled:cursor-not-allowed disabled:opacity-50 ${method === m.key ? ON : OFF}`}
               >
-                {b.label}
+                <span className="block text-sm font-semibold text-slate-900">{m.label}</span>
+                <span className="mt-1 block text-xs leading-5 text-slate-600">{m.blurb}</span>
               </button>
             ))}
           </div>
         </fieldset>
 
-        {draft.backend === null ? <p className={HINT}>사용할 백엔드를 골라 주세요.</p> : null}
+        {method === null ? (
+          <p className={HINT}>
+            {saved.llm.backend === 'hermes'
+              ? '서버 .env의 HERMES_CMD로 동작 중입니다. 위에서 방법을 고르고 저장하면 그 방법으로 바뀝니다.'
+              : '세 가지 중 하나를 골라 주세요.'}
+          </p>
+        ) : null}
 
         {draft.backend === 'direct' ? (
           <>
             <div className="grid gap-3 sm:grid-cols-2">
-              <label className={LABEL}>
-                제공자
-                <select
-                  value={draft.provider}
-                  onChange={(e) => set({ provider: e.target.value as Provider })}
-                  disabled={busy}
-                  className={`${INPUT} mt-1`}
-                >
-                  {PROVIDERS.map((p) => (
-                    <option key={p.key} value={p.key}>
-                      {p.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              {method === 'gateway' ? (
+                <label className={LABEL}>
+                  게이트웨이 주소
+                  <input
+                    value={draft.baseUrl}
+                    onChange={(e) => set({ baseUrl: e.target.value })}
+                    disabled={busy}
+                    inputMode="url"
+                    placeholder="예: https://ai.example.ac.kr/v1"
+                    className={`${INPUT} mt-1 font-mono`}
+                  />
+                </label>
+              ) : (
+                <label className={LABEL}>
+                  서비스
+                  <select
+                    value={draft.provider}
+                    onChange={(e) => set(pickProvider(saved, e.target.value as Provider))}
+                    disabled={busy}
+                    className={`${INPUT} mt-1`}
+                  >
+                    {PROVIDERS.map((p) => (
+                      <option key={p.key} value={p.key}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <label className={LABEL}>
                 모델명
                 <input
@@ -341,33 +378,19 @@ export function SettingsForm({
                 />
               </label>
             </div>
-            {draft.provider === 'openai_compatible' ? (
-              <div>
-                <label className={LABEL}>
-                  Base URL
-                  <input
-                    value={draft.baseUrl}
-                    onChange={(e) => set({ baseUrl: e.target.value })}
-                    disabled={busy}
-                    inputMode="url"
-                    placeholder="예: http://127.0.0.1:11434/v1"
-                    className={`${INPUT} mt-1 font-mono`}
-                  />
-                </label>
-                <p className={HINT}>
-                  Ollama <code className="font-mono">http://127.0.0.1:11434/v1</code> · OpenRouter{' '}
-                  <code className="font-mono">https://openrouter.ai/api/v1</code> · 학교 AI 게이트웨이 주소. 원격 주소는 https만
-                  허용됩니다.
-                </p>
-              </div>
+            {method === 'gateway' ? (
+              <p className={HINT}>
+                학교나 기관에서 안내받은 주소, 모델 이름, 키를 넣어 주세요. OpenAI 호환 방식이어야 하고 원격 주소는 https만 됩니다. 같은
+                방식인 OpenRouter나 내 컴퓨터의 Ollama(<code className="font-mono">http://127.0.0.1:11434/v1</code>)도 연결됩니다.
+              </p>
             ) : null}
             <div>
               <div className="flex items-center gap-2">
                 <label htmlFor="settings-api-key" className={LABEL}>
-                  API 키
+                  API 키 {method === 'gateway' ? <span className="font-normal text-slate-400">(필요한 경우)</span> : null}
                 </label>
-                {direct.has_api_key && !draft.clearKey ? <Badge tone="emerald">설정됨</Badge> : null}
-                {direct.has_api_key && !draft.clearKey && direct.api_key_masked ? (
+                {storedKey && !draft.clearKey ? <Badge tone="emerald">설정됨</Badge> : null}
+                {storedKey && !draft.clearKey && direct.api_key_masked ? (
                   <code className="font-mono text-xs text-slate-500">{direct.api_key_masked}</code>
                 ) : null}
               </div>
@@ -380,10 +403,10 @@ export function SettingsForm({
                   autoComplete="off"
                   spellCheck={false}
                   disabled={busy}
-                  placeholder={direct.has_api_key ? '비워 두면 저장된 키를 유지합니다' : 'sk-...'}
+                  placeholder={storedKey ? '비워 두면 저장된 키를 유지합니다' : 'sk-...'}
                   className={`${INPUT} font-mono`}
                 />
-                {direct.has_api_key ? (
+                {storedKey ? (
                   <button
                     type="button"
                     onClick={() => set({ apiKey: '', clearKey: !draft.clearKey })}
@@ -398,42 +421,52 @@ export function SettingsForm({
               <p className={HINT}>
                 {draft.clearKey
                   ? '저장하면 저장된 API 키가 삭제됩니다.'
-                  : '키는 이 컴퓨터의 .runtime/user_config.json에만 저장되며 화면에는 다시 표시되지 않습니다.'}
+                  : otherKey
+                    ? '저장된 키는 다른 서비스의 키라서 쓰지 않습니다. 저장하면 지워집니다.'
+                    : '키는 이 컴퓨터의 .runtime/user_config.json에만 저장되며 화면에는 다시 표시되지 않습니다.'}
               </p>
             </div>
           </>
         ) : null}
 
-        {draft.backend === 'claude_cli' || draft.backend === 'codex_cli' ? (
+        {cli ? (
           <>
-            <div className="flex items-center gap-2 text-xs text-slate-600">
-              <code className="font-mono">{draft.backend === 'claude_cli' ? 'claude' : 'codex'}</code> CLI
-              <Detected found={draft.backend === 'claude_cli' ? saved.detected.claude : saved.detected.codex} />
-            </div>
+            <fieldset>
+              <legend className="sr-only">구독 계정 선택</legend>
+              <div className="flex flex-wrap items-center gap-2">
+                {(['claude_cli', 'codex_cli'] as const).map((key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => set({ backend: key })}
+                    disabled={busy}
+                    aria-pressed={cli === key}
+                    className={`${PILL} ${cli === key ? ON : OFF}`}
+                  >
+                    {CLIS[key].label}
+                  </button>
+                ))}
+                <Detected found={cli === 'claude_cli' ? saved.detected.claude : saved.detected.codex} />
+              </div>
+            </fieldset>
+            <p className="text-xs leading-5 text-slate-600">
+              이 Mac의 <code className="font-mono">{CLIS[cli].command}</code> 프로그램에 로그인한 계정을 씁니다. 처음이라면 터미널에서{' '}
+              <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono">{CLIS[cli].login}</code>을 실행해 로그인한 뒤 연결 테스트를 눌러
+              주세요. API 키는 필요 없습니다.
+            </p>
             <label className={LABEL}>
               모델명 <span className="font-normal text-slate-400">(선택)</span>
               <input
-                value={draft.backend === 'claude_cli' ? draft.claudeModel : draft.codexModel}
-                onChange={(e) =>
-                  set(draft.backend === 'claude_cli' ? { claudeModel: e.target.value } : { codexModel: e.target.value })
-                }
+                value={cli === 'claude_cli' ? draft.claudeModel : draft.codexModel}
+                onChange={(e) => set(cli === 'claude_cli' ? { claudeModel: e.target.value } : { codexModel: e.target.value })}
                 maxLength={128}
                 disabled={busy}
-                placeholder="비워 두면 CLI 기본 모델"
+                placeholder="비워 두면 기본 모델"
                 className={`${INPUT} mt-1 font-mono`}
               />
             </label>
-            <p className={HINT}>
-              로그인된 로컬 CLI를 도구·파일 접근 없이 호출합니다. CLI는 이미지를 받지 않아 시험지 시각화 검수는 건너뜁니다.
-            </p>
+            <p className={HINT}>답변만 받으며 도구나 파일에는 접근하지 못하게 합니다. 이 방법은 이미지를 보내지 않아 시험지 그림의 자동 검수는 건너뜁니다.</p>
           </>
-        ) : null}
-
-        {draft.backend === 'hermes' ? (
-          <div className="flex flex-wrap items-center gap-2 text-xs leading-5 text-slate-600">
-            <Detected found={saved.detected.hermes} />
-            서버 .env의 HERMES_CMD와 모델 라우팅(MODEL_CHOICES, TASK_MODELS) 설정을 그대로 사용합니다.
-          </div>
         ) : null}
 
         <div className="flex flex-wrap items-center gap-3">
